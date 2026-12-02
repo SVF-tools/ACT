@@ -95,7 +95,9 @@ Three evidence scopes must remain distinct:
   solver, dual), ACAS Xu, distribution shift, SafeNLP (interval, HybridZ,
   dual), Collins RUL (dual), monotonic/isomorphic ACAS Xu, nonlinear ACC and
   the NetFactory interval sweep. Its pipeline fuzz runs passed except the
-  `test` category, whose column-vector model the rank-1 check rejects.
+  `test` category, whose column-vector `test_small` the rank-1 check then
+  rejected; that model now keeps its unbatched input, and
+  `--fuzz --category test` passes (2026-12-03, CPU).
 
 | Model / benchmark | Status | Evidence and remaining limits |
 | --- | --- | --- |
@@ -138,7 +140,7 @@ Owners: [parser](../act/front_end/vnnlib_loader/vnnlib_parser.py),
 | VNNLIB 2.0 tensor declarations and bracket indexing | Implemented | Declared tensor coordinates are mapped to flat ACT variables with shape checks. |
 | Legacy VNNLIB 1.0 flat declarations | Unsupported | Rejected with `UnsupportedSpecError`; the shell protocol's `v1` argument is not a VNNLIB-version selector. |
 | Box input bounds and linear output comparisons | Implemented | BOX inputs and `UNSAFE_LINEAR` output rows; recognizable classification properties can be promoted to `TOP1_ROBUST`. |
-| Rank-1 network inputs | Implemented, batch-polymorphic models | A rank-1 ONNX input (no batch dimension) gets ACT's leading lane only when the converted model maps `x[None]` to `f(x)[None]`; column-vector models (`W @ x`) are rejected with `UnsupportedSpecError`. Integer-cast input cases keep their `[1, n]` rows. |
+| Rank-1 network inputs | Implemented, batch-polymorphic models | A rank-1 ONNX input (no batch dimension) gets ACT's leading lane when the converted model maps `x[None]` to `f(x)[None]`. Other models, such as column-vector networks (`W @ x`, e.g. `test_small`), keep the unbatched input; integer-cast input cases keep their `[1, n]` rows. |
 | Conjunction, disjunction, equality, `!=` / `distinct` | Implemented for supported expressions | Assertions are combined into queries; equality expands to two inequalities and disequality to strict alternatives. Unencodable branches raise rather than being silently dropped. |
 | Linear relations between inputs | Implemented, closed constraints | Relations remain `LIN_POLY` rows with an enclosing BOX. Synthesis, fuzz mutation projection, and concrete counterexample checks retain them. |
 | Strict inequalities | Partial | Output rows retain strictness. Input-box/polytope construction uses closed bounds and does not retain an exact open-domain flag; do not claim exact strict-input witness semantics. |

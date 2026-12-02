@@ -35,21 +35,25 @@ logger = logging.getLogger(__name__)
 
 
 def _lane_rank1_input(model: nn.Module, x: torch.Tensor) -> torch.Tensor:
-    """Give a rank-1 ONNX input (no batch dimension) ACT's leading lane dimension.
+    """Give a rank-1 ONNX input (no batch dimension) ACT's leading lane dimension
+    when the model treats it as a batch, i.e. maps ``x[None]`` to ``f(x)[None]``.
 
-    Only sound when the model treats the extra leading dimension as a batch,
-    i.e. maps ``x[None]`` to ``f(x)[None]``. Column-vector networks
-    (``W @ x``) broadcast it into the features instead, and are rejected.
+    Other models keep the rank-1 input: column-vector networks (``W @ x``) mix
+    the extra dimension into the features, and some models reject it.
     """
     lane = x.unsqueeze(0)
     with torch.no_grad():
-        out, out_lane = model(x), model(lane)
-    if tuple(out_lane.shape) != (1, *out.shape) or not torch.allclose(out_lane[0], out):
-        raise UnsupportedSpecError(
-            f"rank-1 network input {tuple(x.shape)} cannot be given a batch lane: the model maps "
-            f"{tuple(lane.shape)} to {tuple(out_lane.shape)} instead of {(1, *out.shape)}"
-        )
-    return lane
+        out = model(x)
+        try:
+            out_lane = model(lane)
+        except RuntimeError as err:
+            reason = f"it rejects {tuple(lane.shape)}: {err}"
+        else:
+            if tuple(out_lane.shape) == (1, *out.shape) and torch.allclose(out_lane[0], out):
+                return lane
+            reason = f"it maps {tuple(lane.shape)} to {tuple(out_lane.shape)}, not {(1, *out.shape)}"
+    logger.info("Rank-1 network input %s stays unbatched: %s", tuple(x.shape), reason)
+    return x
 
 
 class VNNLibSpecCreator(BaseSpecCreator):
