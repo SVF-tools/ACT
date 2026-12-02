@@ -650,7 +650,9 @@ class ACTFuzzer:
 
         # Neurons that were never activated across all iterations
         # Count plus a deterministic small sample for logs/report
-        never_activated_count, never_activated_neurons = self.coverage_tracker.summarize_uncovered(20)
+        never_activated_count, never_activated_neurons = self.coverage_tracker.summarize_uncovered(
+            20, strategy="GlobalCov"
+        )
 
         report = FuzzingReport(
             total_iterations=self.iterations,
