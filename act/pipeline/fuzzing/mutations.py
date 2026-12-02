@@ -181,7 +181,7 @@ class MutationStrategy(ABC):
     @abstractmethod
     def mutate(self, 
                input_tensor: torch.Tensor,
-               model: VerifiableModel,
+               model: nn.Module,
                activations: Optional[Dict[str, torch.Tensor]] = None,
                rows: Optional[torch.Tensor] = None
               ) -> torch.Tensor:
@@ -244,7 +244,7 @@ class GradientMutation(MutationStrategy, ABC):
         self.logit_sink = logit_sink
         self.sign_stes: List[SignSTE] = []
 
-    def _attack_output(self, x: torch.Tensor, model: VerifiableModel) -> torch.Tensor:
+    def _attack_output(self, x: torch.Tensor, model: nn.Module) -> torch.Tensor:
         """Forward ``x`` and return the tensor the objective scores."""
         if self.logit_sink is None:
             return model(x)
@@ -255,7 +255,7 @@ class GradientMutation(MutationStrategy, ABC):
     def _severity(
         self,
         x: torch.Tensor,
-        model: VerifiableModel,
+        model: nn.Module,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Per-lane violation severity of ``x`` under the attack objective."""
@@ -264,7 +264,7 @@ class GradientMutation(MutationStrategy, ABC):
     def _severity_sum(
         self,
         x: torch.Tensor,
-        model: VerifiableModel,
+        model: nn.Module,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Forward ``x`` and return the batch's total violation severity.
@@ -322,7 +322,7 @@ class GradientMutation(MutationStrategy, ABC):
     def input_gradient(
         self,
         x: torch.Tensor,
-        model: VerifiableModel,
+        model: nn.Module,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Gradient of the batch's total severity w.r.t. ``x``.
@@ -445,7 +445,7 @@ class PGDMutation(GradientMutation):
         x_low: torch.Tensor,
         x_high: torch.Tensor,
         step_size: float,
-        model: VerifiableModel,
+        model: nn.Module,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Run one restart: random start, then projected sign-gradient ascent."""
@@ -469,7 +469,7 @@ class PGDMutation(GradientMutation):
 
         return x_adv.detach()
 
-    def mutate(self, input_tensor, model, activations=None, rows=None):
+    def mutate(self, input_tensor, model: nn.Module, activations=None, rows=None):
         """Apply PGD mutation.
         
         Runs :attr:`restarts` independent random starts and keeps, per lane,
@@ -666,10 +666,6 @@ class MutationEngine:
             pgd_restarts: PGD random starts per mutation.
             pgd_restarts_binarized: PGD random starts per mutation once sign
                 estimators are installed.
-        
-        Raises:
-            TypeError: If ``model`` is not a VerifiableModel.
-            ValueError: If ``model`` carries no OutputSpec, or weights are invalid.
         """
         self.model = model
         self.attack_model, self.output_spec, self.logit_sink = (
