@@ -374,12 +374,14 @@ def bab_run_config(
 ) -> tuple[BaBConfig, DualConfig, int | str]:
     """(BaBConfig, DualConfig, max_batch_size) for verify_bab_batched with ``changes``
     (bab_options names) over the defaults. ValueError (ConfigError included) for an
-    unknown or invalid setting or a combination BaBConfig or DualConfig rejects."""
+    unknown or invalid setting or a combination BaBConfig, DualConfig, or CLIMB rejects."""
+    from act.back_end.bab.climb import validate_climb_config
     from act.config.config import BackendConfig, PipelineConfig
 
     checked = validate_changes([option for _, option in _bab_option_table()], changes)
     batch = checked.pop("max_batch_size", None)
     pc = PipelineConfig.from_yaml(config_path, **checked)
+    validate_climb_config(pc.bab)
     if batch is None:
         batch = BackendConfig.from_yaml().bab_max_batch_size
     return pc.bab, pc.dual, "auto" if batch == 0 else batch
@@ -530,7 +532,8 @@ def _check_options() -> None:
     bab, dual, batch = bab_run_config({"bab_solver_tier": "lp", "bab_max_nodes": 5, "dual_n_iters": 3,
                                        "max_batch_size": 0})
     assert (bab.solver_tier, bab.max_nodes, dual.n_iters, batch) == ("lp", 5, 3, "auto")
-    for invalid in ({"bab_unknown": 1}, {"bab_max_nodes": 0}, {"bab_bounding": "random", "bab_top_k": 5}):
+    for invalid in ({"bab_unknown": 1}, {"bab_max_nodes": 0}, {"bab_bounding": "random", "bab_top_k": 5},
+                    {"bab_climb_enabled": True, "bab_solver_tier": "lp"}):
         try:
             bab_run_config(invalid)
         except ValueError:
