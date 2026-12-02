@@ -645,14 +645,16 @@ class MutationEngine:
         >>> activations = engine.get_activation_map()
     """
     
-    def __init__(self,
-                 model: VerifiableModel,
-                 input_spec: Optional[InputSpec],
-                 weights: Dict[str, float],
-                 perturb_mode: str = "fixed",
-                 perturb_scale: float = 0.1,
-                 pgd_restarts: int = 1,
-                 pgd_restarts_binarized: int = 1):
+    def __init__(
+        self,
+        model: VerifiableModel,
+        input_spec: InputSpec | None,
+        weights: dict[str, float],
+        perturb_mode: str = "fixed",
+        perturb_scale: float = 0.1,
+        pgd_restarts: int = 1,
+        pgd_restarts_binarized: int = 1
+    ):
         """
         Initialize mutation engine.
         
