@@ -118,7 +118,7 @@ class VerifiableModel(nn.Module):
     # Class-level strict mode setting (shared across all instances)
     _strict_mode: bool = False
     
-    def __init__(self, *, input_layer, input_spec, model, output_spec):
+    def __init__(self, *, input_layer: InputLayer, input_spec: InputSpecLayer, model: nn.Module, output_spec: OutputSpecLayer):
         super().__init__()
         self.input_layer = input_layer
         self.input_spec = input_spec
@@ -403,9 +403,9 @@ class InputSpecLayer(nn.Module):
     Forward:
         x (N, ...) → (x, satisfied (N,), explanation str)
     """
-    def __init__(self, spec: Optional[InputSpec] = None, **kwargs):
+    def __init__(self, spec: InputSpec):
         super().__init__()
-        self.spec = spec or InputSpec(**kwargs)
+        self.spec = spec
         self.kind = self.spec.kind
         positions = self.spec.perturbed_positions
 
@@ -542,9 +542,6 @@ class InputSpecLayer(nn.Module):
             Tuple of (tensor, satisfied, explanation)
             - For batch=1 andbatch>1: satisfied is (batch,) bool tensor
         """
-        if self.spec is None:
-            return (x, True, "✅ INPUT: No constraints")
-        
         batch_size = x.shape[0]
         if rows is None:
             rows = torch.arange(batch_size, device=x.device)
@@ -665,9 +662,9 @@ class OutputSpecLayer(nn.Module):
     Forward:
         y (N, ...) → (y, satisfied (N,), explanation str)
     """
-    def __init__(self, spec: Optional[OutputSpec] = None, **kwargs):
+    def __init__(self, spec: OutputSpec):
         super().__init__()
-        self.spec = spec or OutputSpec(**kwargs)
+        self.spec = spec
         self.kind = self.spec.kind
         self._validate_schema()
 
@@ -735,6 +732,6 @@ class OutputSpecLayer(nn.Module):
         violated, _severity = output_violations(y, self.spec)
         satisfied = ~violated
         n_ok = satisfied.sum().item()
-        kind_label = self.spec.kind.removesuffix("_ROBUST")
+        kind_label = self.kind.removesuffix("_ROBUST")
         explanation = f"✅ OUTPUT {kind_label}: {n_ok}/{batch_size} satisfied"
         return (y, satisfied, explanation)

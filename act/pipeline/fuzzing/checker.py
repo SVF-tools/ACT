@@ -118,7 +118,7 @@ class PropertyChecker:
         >>> # violations is List[Counterexample | None] of length B
     """
     
-    def __init__(self, output_spec: Optional[OutputSpec]):
+    def __init__(self, output_spec: OutputSpec):
         """Initialize property checker."""
         self.spec = output_spec
         self.infeasible_candidates = 0
@@ -140,9 +140,6 @@ class PropertyChecker:
         Returns:
             Tuple of (violations_mask BoolTensor[B], List[Counterexample] for violations only)
         """
-        if self.spec is None:
-            raise ValueError("PropertyChecker requires an OutputSpec")
-
         input_satisfied = getattr(outputs, INPUT_FEASIBILITY_ATTR, None)
         if not isinstance(input_satisfied, torch.Tensor):
             raise RuntimeError(

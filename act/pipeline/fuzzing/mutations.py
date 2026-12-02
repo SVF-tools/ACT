@@ -181,7 +181,7 @@ class MutationStrategy(ABC):
     @abstractmethod
     def mutate(self, 
                input_tensor: torch.Tensor,
-               model: nn.Module,
+               model: VerifiableModel,
                activations: Optional[Dict[str, torch.Tensor]] = None,
                rows: Optional[torch.Tensor] = None
               ) -> torch.Tensor:
@@ -244,7 +244,7 @@ class GradientMutation(MutationStrategy, ABC):
         self.logit_sink = logit_sink
         self.sign_stes: List[SignSTE] = []
 
-    def _attack_output(self, x: torch.Tensor, model: nn.Module) -> torch.Tensor:
+    def _attack_output(self, x: torch.Tensor, model: VerifiableModel) -> torch.Tensor:
         """Forward ``x`` and return the tensor the objective scores."""
         if self.logit_sink is None:
             return model(x)
@@ -255,7 +255,7 @@ class GradientMutation(MutationStrategy, ABC):
     def _severity(
         self,
         x: torch.Tensor,
-        model: nn.Module,
+        model: VerifiableModel,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Per-lane violation severity of ``x`` under the attack objective."""
@@ -264,7 +264,7 @@ class GradientMutation(MutationStrategy, ABC):
     def _severity_sum(
         self,
         x: torch.Tensor,
-        model: nn.Module,
+        model: VerifiableModel,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Forward ``x`` and return the batch's total violation severity.
@@ -322,7 +322,7 @@ class GradientMutation(MutationStrategy, ABC):
     def input_gradient(
         self,
         x: torch.Tensor,
-        model: nn.Module,
+        model: VerifiableModel,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Gradient of the batch's total severity w.r.t. ``x``.
@@ -445,7 +445,7 @@ class PGDMutation(GradientMutation):
         x_low: torch.Tensor,
         x_high: torch.Tensor,
         step_size: float,
-        model: nn.Module,
+        model: VerifiableModel,
         rows: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """Run one restart: random start, then projected sign-gradient ascent."""
@@ -645,7 +645,7 @@ class MutationEngine:
     """
     
     def __init__(self,
-                 model: nn.Module,
+                 model: VerifiableModel,
                  input_spec: Optional[InputSpec],
                  weights: Dict[str, float],
                  perturb_mode: str = "fixed",
@@ -746,7 +746,7 @@ class MutationEngine:
 
     @staticmethod
     def _resolve_attack_target(
-        model: nn.Module,
+        model: VerifiableModel,
     ) -> tuple[nn.Module, OutputSpec, Optional[Dict[str, torch.Tensor]]]:
         """Split a wrapped model into the network to attack and the property to attack it with.
         
@@ -781,17 +781,8 @@ class MutationEngine:
             ValueError: If the wrapper carries no OutputSpec; the gradient
                 strategies have no objective without one.
         """
-        if not isinstance(model, VerifiableModel):
-            raise TypeError(
-                f"MutationEngine requires a VerifiableModel to source the attack "
-                f"objective, got {type(model).__name__}."
-            )
         output_spec = model.output_spec.spec
-        if output_spec is None:
-            raise ValueError(
-                "MutationEngine requires an OutputSpec: the gradient strategies "
-                "ascend its violation severity."
-            )
+
         inner = model.model
         if output_spec.kind not in LOGIT_GUIDED_KINDS:
             return inner, output_spec, None
