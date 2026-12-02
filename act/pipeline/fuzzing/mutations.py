@@ -741,7 +741,7 @@ class MutationEngine:
     @staticmethod
     def _resolve_attack_target(
         model: VerifiableModel,
-    ) -> tuple[nn.Module, OutputSpec, Optional[Dict[str, torch.Tensor]]]:
+    ) -> tuple[nn.Module, OutputSpec, dict[str, torch.Tensor] | None]:
         """Split a wrapped model into the network to attack and the property to attack it with.
         
         The gradient strategies attack the INNER network rather than the
