@@ -20,7 +20,6 @@ import math
 from typing import Any, ClassVar, Dict, List, Optional
 import torch
 
-
 ScalarTensor = torch.Tensor | float | int
 
 
