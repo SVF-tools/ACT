@@ -406,21 +406,7 @@ class InputSpecLayer(nn.Module):
     def __init__(self, spec: Optional[InputSpec] = None, **kwargs):
         super().__init__()
         self.spec = spec or InputSpec(**kwargs)
-        self.kind = self.spec.kind
-
-        if self.kind == InKind.LP_EMBEDDING:
-            self.spec.lb, self.spec.ub = self.spec.materialize_box_seed()
-            # Export the same explicit token selection checked by this wrapper.
-            self.spec.perturbed_positions = self.spec._embedding_position_mask()
-        elif self.kind == InKind.LINF_BALL and self.spec.center is not None and self.spec.eps is not None:
-            eps = self.spec.eps
-            if isinstance(eps, torch.Tensor):
-                eps_t = eps.to(device=self.spec.center.device, dtype=self.spec.center.dtype)
-            else:
-                eps_t = self.spec.center.new_tensor(eps)
-            self.spec.lb = self.spec.center - eps_t
-            self.spec.ub = self.spec.center + eps_t
-        
+        self.kind = self.spec.kind 
         self._validate_schema()
 
     def _validate_schema(self):

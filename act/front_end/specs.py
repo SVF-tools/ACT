@@ -277,6 +277,17 @@ class InputSpec:
             if self.center is not None and self.eps is not None:
                 self.eps = self._eps_like(self.center)
 
+            self.lb, self.ub = self.materialize_box_seed()
+            # Export the same explicit token selection checked by this wrapper.
+            self.perturbed_positions = self._embedding_position_mask()
+        elif self.kind == InKind.LINF_BALL and self.center is not None and self.eps is not None:
+            if isinstance(self.eps, torch.Tensor):
+                eps_t = self.eps.to(device=self.center.device, dtype=self.center.dtype)
+            else:
+                eps_t = self.center.new_tensor(self.eps)
+            self.lb = self.center - eps_t
+            self.ub = self.center + eps_t
+
     def materialize_box_seed(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Materialize the box seed used by interval and LP back ends.
 
