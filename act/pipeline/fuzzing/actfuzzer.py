@@ -20,9 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 
 from act.front_end.spec_creator_base import LabeledInputTensor
-from act.front_end.verifiable_model import (
-    VerifiableModel,
-)
+from act.front_end.verifiable_model import VerifiableModel
 from act.pipeline.fuzzing.checker import Counterexample, PropertyChecker
 from act.pipeline.fuzzing.corpus import SELECTION_STRATEGIES, FuzzingSeed, SeedCorpus
 from act.pipeline.fuzzing.coverage import CoverageTracker
