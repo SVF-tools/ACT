@@ -9,33 +9,40 @@ License: AGPLv3+
 """
 
 from __future__ import annotations
-from dataclasses import dataclass, field, replace
-from typing import List, Dict, Optional, Tuple, Any, cast
+
+import json
 import os
 import time
-import json
-import torch
-import torch.nn as nn
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
-from act.front_end.specs import InputSpec, OutputSpec
+import torch
+
 from act.front_end.spec_creator_base import LabeledInputTensor
 from act.front_end.verifiable_model import (
-    InputLayer,
-    InputSpecLayer,
-    OutputSpecLayer,
     VerifiableModel,
 )
-from act.pipeline.fuzzing.mutations import MUTATION_STRATEGIES, PERTURB_MODES, MutationEngine
-from act.pipeline.fuzzing.coverage import CoverageTracker
-from act.pipeline.fuzzing.corpus import SELECTION_STRATEGIES, SeedCorpus, FuzzingSeed
 from act.pipeline.fuzzing.checker import Counterexample, PropertyChecker
+from act.pipeline.fuzzing.corpus import SELECTION_STRATEGIES, FuzzingSeed, SeedCorpus
+from act.pipeline.fuzzing.coverage import CoverageTracker
+from act.pipeline.fuzzing.mutations import (
+    MUTATION_STRATEGIES,
+    PERTURB_MODES,
+    MutationEngine,
+)
 from act.pipeline.gui import act_gui as _gui
 from act.pipeline.gui.act_gui import Option, validate_changes
-from act.pipeline.gui.fuzzer_gui import FuzzConfigChange, FuzzControl, FuzzEnd, FuzzStart, FuzzStep
-from act.util.path_config import get_pipeline_log_dir
+from act.pipeline.gui.fuzzer_gui import (
+    FuzzConfigChange,
+    FuzzControl,
+    FuzzEnd,
+    FuzzStart,
+    FuzzStep,
+)
 from act.util.device_manager import get_default_device
 from act.util.format_utils import rule
+from act.util.path_config import get_pipeline_log_dir
 
 
 @dataclass
@@ -281,7 +288,7 @@ class ACTFuzzer:
             1. Load config → from_yaml() or provided FuzzingConfig
             2. Get device from device_manager → get_default_device()
             3. Use wrapped model directly → self.model (no spec layer stripping)
-            4. Extract specs → _extract_spec(InputSpecLayer), _extract_spec(OutputSpecLayer)
+            4. Extract input and output specs directly from self.model
             5. Determine batch size → from InputSpec bounds shape[0] (model synthesis N)
             6. Initialize components → MutationEngine, CoverageTracker, PropertyChecker, SeedCorpus
             7. Setup tracer → ExecutionTracer (if trace_level > 0)
@@ -297,15 +304,10 @@ class ACTFuzzer:
         )
         self.model = wrapped_model.to(self.device)
 
-        # Extract specs for MutationEngine (projection) and PropertyChecker (violation detection).
-        self.input_spec = cast(Optional[InputSpec], self._extract_spec(InputSpecLayer))
-        self.output_spec = cast(Optional[OutputSpec], self._extract_spec(OutputSpecLayer))
+        self.input_spec = self.model.input_spec.spec
+        self.output_spec = self.model.output_spec.spec
 
-        input_layer = next(
-            (layer for layer in self.model.children() if isinstance(layer, InputLayer)),
-            None,
-        )
-        assert input_layer is not None, "ACTFuzzer requires an InputLayer"
+        input_layer = self.model.input_layer
         assert initial_seeds, "ACTFuzzer requires at least one initial seed"
         assert all(seed.tensor.shape[0] == 1 for seed in initial_seeds), (
             "Each initial_seeds[i] must represent exactly one spec row"
@@ -326,7 +328,7 @@ class ACTFuzzer:
         # Batch size is determined by model synthesis (number of VNNLib instances).
         self.batch_size = (
             self.input_spec.lb.shape[0]
-            if self.input_spec and self.input_spec.lb is not None
+            if self.input_spec.lb is not None
             else len(initial_seeds)
         )
 
@@ -398,13 +400,6 @@ class ACTFuzzer:
     def _get_trace_ext(self) -> str:
         """Get file extension for trace storage."""
         return {"hdf5": "h5", "json": "json"}[self.config.trace_storage]
-
-    def _extract_spec(self, layer_type) -> Optional[InputSpec | OutputSpec]:
-        """Extract spec from wrapper layer by type."""
-        for layer in self.model.children():
-            if isinstance(layer, layer_type):
-                return cast(InputSpec | OutputSpec, cast(object, layer.spec))
-        return None
 
     def fuzz(self) -> FuzzingReport:
         """

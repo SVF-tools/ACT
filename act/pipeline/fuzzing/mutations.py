@@ -470,7 +470,7 @@ class PGDMutation(GradientMutation):
 
         return x_adv.detach()
 
-    def mutate(self, input_tensor, model: nn.Module, activations=None, rows=None):
+    def mutate(self, input_tensor, model, activations=None, rows=None):
         """Apply PGD mutation.
         
         Runs :attr:`restarts` independent random starts and keeps, per lane,
@@ -770,12 +770,6 @@ class MutationEngine:
         Returns:
             Tuple of (inner network returning logits, output property to
             ascend, pre-softmax logit sink or None).
-        
-        Raises:
-            TypeError: If ``model`` is not a VerifiableModel, so no inner network
-                and no property can be identified.
-            ValueError: If the wrapper carries no OutputSpec; the gradient
-                strategies have no objective without one.
         """
         output_spec = model.output_spec.spec
 
