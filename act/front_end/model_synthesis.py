@@ -727,7 +727,13 @@ def _smoke_compact_bert() -> None:
                 for route in ("a", "b"):
                     results = creator.create_specs_for_data_model_pairs(conversion_route=route)
                     assert results[0][1] == "compact_bert"
-                    assert results[0][4][0][0].perturbed_positions.tolist() == [0]
+
+                    positions = results[0][4][0][0].perturbed_positions
+                    assert isinstance(positions, torch.Tensor)
+                    assert positions.dtype == torch.bool
+                    assert positions.shape == seed.shape[:2]
+                    assert positions[0].nonzero().flatten().tolist() == [0]
+
                     (wrapped,) = synthesize_models_from_specs(results).values()
                     net = TorchToACT(wrapped).run()
                     path = root / f"route-{route}.json"
@@ -742,7 +748,7 @@ def _smoke_compact_bert() -> None:
                 vocabulary.assert_not_called()
 
             query = read_query(index, 0)
-            assert verify_checkpoint_sha256(query) == weights
+            assert verify_checkpoint_sha256(query).samefile(weights)
             with patch.object(
                 BertSpecCreator, "_single_spec_pair", wraps=BertSpecCreator._single_spec_pair
             ) as single:
