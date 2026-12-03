@@ -90,38 +90,6 @@ def normalize_position_mask(
     return mask
 
 
-def input_constraint_satisfied(
-    x: torch.Tensor, kind: str, params: Mapping[str, Any], *,
-    geometry: InputGeometry | None = None, tolerance: float = 0.0,
-) -> torch.Tensor:
-    """Per-lane membership of ``x`` [B, ...] in one input constraint.
-
-    ``params`` tensors are already aligned with the lanes (or broadcast):
-    BOX/LINF_BALL use ``lb``/``ub``, LIN_POLY uses ``A`` ([m, n] or per-lane
-    [B, m, n]) and ``b``, plus ``lb``/``ub`` when the polytope carries its
-    enclosing box. An ``InputGeometry`` (LP_EMBEDDING, or a norm ball
-    stored on an ACT layer) takes precedence over the box form.
-    """
-    if geometry is not None:
-        return geometry.contains(x, tol=tolerance)
-    lanes = x.shape[0]  # 1-D inputs ([B]) have one value per lane, so never flatten(1)
-    flat = x.reshape(lanes, -1)
-    match kind:
-        case InKind.BOX | InKind.LINF_BALL:
-            lb, ub = params["lb"].to(x), params["ub"].to(x)
-            return ((x >= lb - tolerance) & (x <= ub + tolerance)).reshape(lanes, -1).all(1)
-        case InKind.LIN_POLY:
-            a, b = params["A"].to(x), params["b"].to(x)
-            lhs = torch.bmm(a, flat.unsqueeze(-1)).squeeze(-1) if a.dim() == 3 else flat @ a.T
-            inside = (lhs <= b).all(1)
-            if "lb" in params and "ub" in params:
-                lb, ub = params["lb"].to(x), params["ub"].to(x)
-                inside &= ((x >= lb - tolerance) & (x <= ub + tolerance)).reshape(lanes, -1).all(1)
-            return inside
-        case _:
-            raise NotImplementedError(f"Unsupported concrete input constraint: {kind}")
-
-
 class InKind(str, Enum):
     """Supported input-constraint kinds for :class:`InputSpec`.
 
@@ -456,6 +424,8 @@ class InputSpec:
         rows: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, str]:
         """Return per-lane membership of candidate inputs in this spec."""
+        from act.util.counterexample import input_constraint_satisfied
+        
         batch_size = x.shape[0]
         
         if rows is None:

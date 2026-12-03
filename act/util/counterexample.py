@@ -23,12 +23,12 @@ Batch lanes keep their input-specification and ASSERT alignment throughout.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 import torch
 
-from act.front_end.specs import OutputSpec, input_constraint_satisfied
+from act.front_end.specs import InKind, InputGeometry, OutputSpec
 
 if TYPE_CHECKING:
     from act.back_end.core import Bounds, Layer, Net
@@ -69,6 +69,38 @@ def concrete_forward(net: Net | torch.nn.Module, candidates: torch.Tensor) -> to
     if output.dim() < 2 or output.shape[0] != candidates.shape[0]:
         raise ValueError(f"Concrete output must preserve candidate lanes, got {tuple(output.shape)}")
     return output.flatten(1)
+
+
+def input_constraint_satisfied(
+    x: torch.Tensor, kind: str, params: Mapping[str, Any], *,
+    geometry: InputGeometry | None = None, tolerance: float = 0.0,
+) -> torch.Tensor:
+    """Per-lane membership of ``x`` [B, ...] in one input constraint.
+
+    ``params`` tensors are already aligned with the lanes (or broadcast):
+    BOX/LINF_BALL use ``lb``/``ub``, LIN_POLY uses ``A`` ([m, n] or per-lane
+    [B, m, n]) and ``b``, plus ``lb``/``ub`` when the polytope carries its
+    enclosing box. An ``InputGeometry`` (LP_EMBEDDING, or a norm ball
+    stored on an ACT layer) takes precedence over the box form.
+    """
+    if geometry is not None:
+        return geometry.contains(x, tol=tolerance)
+    lanes = x.shape[0]  # 1-D inputs ([B]) have one value per lane, so never flatten(1)
+    flat = x.reshape(lanes, -1)
+    match kind:
+        case InKind.BOX | InKind.LINF_BALL:
+            lb, ub = params["lb"].to(x), params["ub"].to(x)
+            return ((x >= lb - tolerance) & (x <= ub + tolerance)).reshape(lanes, -1).all(1)
+        case InKind.LIN_POLY:
+            a, b = params["A"].to(x), params["b"].to(x)
+            lhs = torch.bmm(a, flat.unsqueeze(-1)).squeeze(-1) if a.dim() == 3 else flat @ a.T
+            inside = (lhs <= b).all(1)
+            if "lb" in params and "ub" in params:
+                lb, ub = params["lb"].to(x), params["ub"].to(x)
+                inside &= ((x >= lb - tolerance) & (x <= ub + tolerance)).reshape(lanes, -1).all(1)
+            return inside
+        case _:
+            raise NotImplementedError(f"Unsupported concrete input constraint: {kind}")
 
 
 def check_input_specs_batched(
