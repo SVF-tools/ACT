@@ -412,6 +412,31 @@ class InputSpec:
             center, eps, mask = center.unsqueeze(0), eps.unsqueeze(0), mask.unsqueeze(0)
         return InputGeometry(center, eps, mask, float(self.p_norm.item()))
 
+    def encode_linear(self) -> dict[str, Any]:
+        """Encode this input constraint as parameter dictionaries for ACT layers.
+
+        The arguments mirror :meth:`OutputSpec.encode_linear` for API
+        consistency. Input parameters are already shaped by the spec, so B
+        and n_out do not change their layout.
+        """
+        params: dict[str, torch.Tensor | str | int] = {"kind": self.kind}
+        for name in ("lb", "ub", "center", "A", "b", "eps"):
+            val = getattr(self, name, None)
+            if isinstance(val, torch.Tensor):
+                params[name] = val
+        if self.kind == InKind.LP_EMBEDDING:
+            for name in ("p_norm", "perturbed_positions"):
+                val = getattr(self, name, None)
+                if not isinstance(val, torch.Tensor):
+                    raise ValueError(f"LP_EMBEDDING requires normalized {name}")
+                params[name] = val
+            center = params.get("center")
+            if not isinstance(center, torch.Tensor):
+                raise ValueError("LP_EMBEDDING requires center")
+            # Preserve the embedding axis before bounds are flattened.
+            params["embed_dim"] = center.shape[-1]
+        return params
+
     @staticmethod
     def _gather_rows(value: torch.Tensor, rows: torch.Tensor, batch_size: int, name: str) -> torch.Tensor:
         """Align a row-indexed spec tensor with candidate batch lanes."""

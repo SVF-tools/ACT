@@ -79,7 +79,7 @@ import torch.nn as nn
 from typing import Dict, Any, Optional, List, Tuple, Union
 
 # Import ACT components
-from act.front_end.specs import InputGeometry, InputSpec, OutputSpec, InKind, OutKind
+from act.front_end.specs import InputSpec, OutputSpec, InKind, OutKind
 from act.front_end.spec_creator_base import LabeledInputTensor
 from act.back_end.layer_schema import LayerKind, REGISTRY
 from act.back_end.layer_util import create_layer
@@ -407,12 +407,11 @@ class InputSpecLayer(nn.Module):
         super().__init__()
         self.spec = spec or InputSpec(**kwargs)
         self.kind = self.spec.kind
-        positions = self.spec.perturbed_positions
 
         if self.kind == InKind.LP_EMBEDDING:
             self.spec.lb, self.spec.ub = self.spec.materialize_box_seed()
             # Export the same explicit token selection checked by this wrapper.
-            positions = self.spec._embedding_position_mask()
+            self.spec.perturbed_positions = self.spec._embedding_position_mask()
         elif self.kind == InKind.LINF_BALL and self.spec.center is not None and self.spec.eps is not None:
             eps = self.spec.eps
             if isinstance(eps, torch.Tensor):
@@ -422,62 +421,20 @@ class InputSpecLayer(nn.Module):
             self.spec.lb = self.spec.center - eps_t
             self.spec.ub = self.spec.center + eps_t
         
-        # Register eps as buffer for device mobility
-        if isinstance(self.spec.eps, torch.Tensor):
-            self.register_buffer("eps", self.spec.eps)
-        else:
-            self.eps = None
-
-        if isinstance(self.spec.p_norm, torch.Tensor):
-            self.register_buffer("p_norm", self.spec.p_norm)
-        else:
-            self.p_norm = None
-
-        if isinstance(positions, torch.Tensor):
-            self.register_buffer("perturbed_positions", positions)
-        else:
-            self.perturbed_positions = None
-
-        # Register tensor fields as buffers so .to(device) works
-        for name in ("lb", "ub", "center", "A", "b"):
-            val = getattr(self.spec, name, None)
-            if isinstance(val, torch.Tensor):
-                self.register_buffer(name, val)
-            else:
-                setattr(self, name, None)
         self._validate_schema()
 
-    def _act_params(self) -> dict[str, torch.Tensor | str | int]:
-        """Use one parameter layout for schema checks and ACT emission."""
-        params: dict[str, torch.Tensor | str | int] = {"kind": self.kind}
-        for name in ("lb", "ub", "center", "A", "b", "eps"):
-            val = getattr(self, name, None)
-            if isinstance(val, torch.Tensor):
-                params[name] = val
-        if self.kind == InKind.LP_EMBEDDING:
-            for name in ("p_norm", "perturbed_positions"):
-                val = getattr(self, name, None)
-                if not isinstance(val, torch.Tensor):
-                    raise ValueError(f"LP_EMBEDDING requires normalized {name}")
-                params[name] = val
-            center = params.get("center")
-            if not isinstance(center, torch.Tensor):
-                raise ValueError("LP_EMBEDDING requires center")
-            # Preserve the embedding axis before bounds are flattened.
-            params["embed_dim"] = center.shape[-1]
-        return params
-
     def _validate_schema(self):
-        """Validate parameters against INPUT_SPEC layer schema"""
-        schema = REGISTRY[LayerKind.INPUT_SPEC.value]
-        params = self._act_params()
-        # Check schema compliance
-        for key in schema["params_required"]:
-            if key not in params:
-                raise ValueError(f"InputSpecLayer missing required param: {key}")
-        for key in params:
-            if key not in schema["params_required"] + schema["params_optional"]:
-                raise ValueError(f"InputSpecLayer has unknown param: {key}")
+        """Pre-flight kind validation; full INPUT_SPEC-layer schema is
+        enforced at ``to_act_layers()`` time via ``create_layer``.
+        """
+        supported = (
+            InKind.BOX, InKind.LINF_BALL, InKind.LIN_POLY, InKind.LP_EMBEDDING,
+        )
+        if self.kind not in supported:
+            raise ValueError(
+                f"InputSpecLayer: unsupported kind {self.kind!r}; "
+                f"expected one of {supported}"
+            )
 
     def to_act_layers(
         self,
@@ -487,28 +444,28 @@ class InputSpecLayer(nn.Module):
     ) -> Tuple[List, List[int]]:
         """Convert to ACT Layer(s) - INPUT_SPEC doesn't create new vars.
 
-        ``B`` is accepted for signature parity with ``OutputSpecLayer`` so
-        callers can pass the batch dim uniformly; currently unused because
-        ``InputSpec`` tensors are already batched at construction time
-        (lb/ub/center carry the leading B dim from the wrapped tensors).
+        Pass the batch size, input dimension, and default device and dtype to
+        ``InputSpec.encode_linear``. The spec's tensors already carry their
+        input and batch dimensions.
         """
-        del B
-        params = self._act_params()
+        params = self.spec.encode_linear()
+
         specs = [params]
         if self.kind == InKind.LIN_POLY and "lb" in params and "ub" in params:
             # A polytope stored with its enclosing box: the BOX layer seeds the
             # analysis (interval domains cannot use A·x <= b) and the LIN_POLY
             # layer keeps the relations for LP back ends and counterexample checks.
             specs = [{"kind": InKind.BOX, "lb": params.pop("lb"), "ub": params.pop("ub")}, params]
+        
         layers = [
             create_layer(
                 id=layer_id_start + k,
                 kind=LayerKind.INPUT_SPEC.value,
-                params=spec,
+                params=params,
                 in_vars=in_vars,
                 out_vars=in_vars,
             )
-            for k, spec in enumerate(specs)
+            for k, params in enumerate(specs)
         ]
         return layers, in_vars
 
