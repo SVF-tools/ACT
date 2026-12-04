@@ -417,15 +417,17 @@ class InputSpec:
         return params
 
     @staticmethod
-    def _get_lanes(value: torch.Tensor, indices: torch.Tensor | None = None) -> torch.Tensor:
-        if indices is None:
-            return value
-        else:
-            assert bool((indices < value.shape[0]).all()), (
-                f"original_index out of range for InputSpec bounds: "
-                f"max={int(indices.max().item())} >= {value.shape[0]} rows"
+    def _gather_rows(value: torch.Tensor, rows: torch.Tensor, batch_size: int, name: str) -> torch.Tensor:
+        """Align a row-indexed spec tensor with candidate batch lanes."""
+        if value.shape[0] == 1:
+            return value.expand(batch_size, *value.shape[1:])
+        value_rows = rows.to(device=value.device)
+        if value_rows.numel() and int(value_rows.max().item()) >= value.shape[0]:
+            raise IndexError(
+                f"InputSpec rows out of range for {name}: "
+                f"max={int(value_rows.max().item())} >= {value.shape[0]} rows"
             )
-            return value[indices]
+        return value.index_select(0, value_rows)
 
     def satisfied(
         self,
@@ -454,8 +456,8 @@ class InputSpec:
                 return (x, torch.full((batch_size,), True), "⚠️ INPUT BOX: Missing lb/ub")
             
             satisfied = input_constraint_satisfied(x, self.kind, {
-                "lb": self._get_lanes(lb_buffer, rows),
-                "ub": self._get_lanes(ub_buffer, rows),
+                "lb": self._gather_rows(lb_buffer, rows, batch_size, "lb"),
+                "ub": self._gather_rows(ub_buffer, rows, batch_size, "ub"),
             })
             n_ok = satisfied.sum().item()
             explanation = f"✅ INPUT BOX: {n_ok}/{batch_size} satisfied"
@@ -470,11 +472,13 @@ class InputSpec:
             ):
                 return (x, torch.full((batch_size,), True), "⚠️ INPUT L∞: Missing center/eps")
             
-            center = self._get_lanes(center_buffer, rows)
-            
-            eps = self._get_lanes(eps_buffer, rows).reshape(
-                batch_size, *([1] * (x.dim() - 1))
+            center = self._gather_rows(
+                center_buffer, rows, batch_size, "center"
             )
+            
+            eps = self._gather_rows(
+                eps_buffer, rows, batch_size, "eps"
+            ).reshape(batch_size, *([1] * (x.dim() - 1)))
             satisfied = input_constraint_satisfied(
                 x, self.kind, {"lb": center - eps, "ub": center + eps}
             )
@@ -496,9 +500,9 @@ class InputSpec:
                 raise ValueError("LP_EMBEDDING requires normalized input parameters")
 
             geometry = InputGeometry(
-                self._get_lanes(center_buffer, rows),
-                self._get_lanes(eps_buffer, rows),
-                self._get_lanes(mask_buffer, rows),
+                self._gather_rows(center_buffer, rows, batch_size, "center"),
+                self._gather_rows(eps_buffer, rows, batch_size, "eps"),
+                self._gather_rows(mask_buffer, rows, batch_size, "perturbed_positions"),
                 float(norm_buffer.item()),
             )
             satisfied = input_constraint_satisfied(x, self.kind, {}, geometry=geometry)
@@ -514,12 +518,12 @@ class InputSpec:
                 return (x, torch.full((batch_size,), True), "⚠️ INPUT LIN_POLY: Missing A/b")
             
             if A_buffer.dim() == 3:
-                A_buffer = self._get_lanes(A_buffer, rows)
-                b_buffer = self._get_lanes(b_buffer, rows)
+                A_buffer = self._gather_rows(A_buffer, rows, batch_size, "A")
+                b_buffer = self._gather_rows(b_buffer, rows, batch_size, "b")
             params = {"A": A_buffer, "b": b_buffer}
             if isinstance(self.lb, torch.Tensor) and isinstance(self.ub, torch.Tensor):
-                params["lb"] = self._get_lanes(self.lb, rows)
-                params["ub"] = self._get_lanes(self.ub, rows)
+                params["lb"] = self._gather_rows(self.lb, rows, batch_size, "lb")
+                params["ub"] = self._gather_rows(self.ub, rows, batch_size, "ub")
             satisfied = input_constraint_satisfied(x, self.kind, params)
             
             # Unified explanation format (consistent across all batch sizes)
@@ -532,8 +536,18 @@ class InputSpec:
         else:
             return (x, torch.full((batch_size,), True), f"⚠️ INPUT: Unknown kind {self.kind}")
 
+    @staticmethod
+    def _get_lanes(value: torch.Tensor, indices: torch.Tensor | None = None) -> torch.Tensor:
+        if indices is None:
+            return value
+        else:
+            assert bool((indices < value.shape[0]).all()), (
+                f"original_index out of range for InputSpec bounds: "
+                f"max={int(indices.max().item())} >= {value.shape[0]} rows"
+            )
+            return value[indices]
+
     def _project_polytope(self, tensor: torch.Tensor, indices: torch.Tensor | None) -> torch.Tensor:
-            # Alternating half-space/box sweeps that pull LIN_POLY mutations back toward feasibility.
             POLYTOPE_PROJECTION_SWEEPS = 20
 
             """Pull points toward ``A·x <= b`` and into the polytope's enclosing box, if any.
