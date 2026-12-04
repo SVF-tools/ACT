@@ -536,17 +536,6 @@ class InputSpec:
         else:
             return (x, torch.full((batch_size,), True), f"⚠️ INPUT: Unknown kind {self.kind}")
 
-    @staticmethod
-    def _get_lanes(value: torch.Tensor, indices: torch.Tensor | None = None) -> torch.Tensor:
-        if indices is None:
-            return value
-        else:
-            assert bool((indices < value.shape[0]).all()), (
-                f"original_index out of range for InputSpec bounds: "
-                f"max={int(indices.max().item())} >= {value.shape[0]} rows"
-            )
-            return value[indices]
-
     def _project_polytope(self, tensor: torch.Tensor, indices: torch.Tensor | None) -> torch.Tensor:
             POLYTOPE_PROJECTION_SWEEPS = 20
 
@@ -559,19 +548,21 @@ class InputSpec:
             """
             assert self.A is not None and self.b is not None
             B = tensor.shape[0]
+            rows = torch.arange(B, device=tensor.device) if indices is None else indices
 
             coef = self.A.to(device=tensor.device, dtype=tensor.dtype)
             rhs = self.b.to(device=tensor.device, dtype=tensor.dtype)
 
             if coef.dim() == 3:  # per-lane rows [N, m, n]
-                coef, rhs = self._get_lanes(coef, indices), self._get_lanes(rhs, indices)
+                coef = self._gather_rows(coef, rows, B, "A")
+                rhs = self._gather_rows(rhs, rows, B, "b")
 
             box = None
 
             if self.lb is not None and self.ub is not None:
-                box = tuple(
-                    self._get_lanes(bound.to(tensor), indices).reshape(B, -1)
-                    for bound in (self.lb, self.ub)
+                box = (
+                    self._gather_rows(self.lb.to(tensor), rows, B, "lb").reshape(B, -1),
+                    self._gather_rows(self.ub.to(tensor), rows, B, "ub").reshape(B, -1),
                 )
 
             x = tensor.reshape(B, -1)
@@ -625,7 +616,12 @@ class InputSpec:
                     lb = self.lb.to(tensor.device)
                     ub = self.ub.to(tensor.device)
                 
-                return torch.clamp(tensor, self._get_lanes(lb, indices), self._get_lanes(ub, indices))
+                rows = torch.arange(B, device=tensor.device) if indices is None else indices
+                return torch.clamp(
+                    tensor,
+                    self._gather_rows(lb, rows, B, "lb"),
+                    self._gather_rows(ub, rows, B, "ub"),
+                )
             
             elif self.kind == InKind.LINF_BALL:
                 eps = self.eps
