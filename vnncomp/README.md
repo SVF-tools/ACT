@@ -41,10 +41,10 @@ Implementation owners:
 
 | ONNX operator / family | Conversion status | Current scope and restrictions |
 | --- | --- | --- |
-| `Gemm`, constant-weight `MatMul` | Implemented | Native linear layers or `DENSE`; the dedicated `MatMul` path accepts 1-D and 2-D constant weights. Batched matrix multiplication preserves the last-dimension contract. |
+| `Gemm`, constant-weight `MatMul` | Implemented | Native linear layers or `DENSE`; the dedicated `MatMul` path accepts 1-D and 2-D constant weights. Batched matrix multiplication preserves the last-dimension contract. Interval `DENSE` flattens a multi-dimensional input such as `[B, T, D]` token embeddings per batch row. |
 | Variable-variable `MatMul` | Implemented | Lowered to bilinear `MATMUL`; input shapes must be resolved and compatible. Bounds depend on the selected domain. |
 | `Add`, `Sub`, `Mul`, `Div`, `Neg` | Implemented | Shape-aware elementwise lowering; constants can become `BIAS`/`SCALE`. A zero-crossing divisor can prevent useful finite bounds. |
-| `Conv` | Implemented | Native `Conv1d`, `Conv2d`, and `Conv3d` paths with resolved channel-first shapes and parameters. |
+| `Conv` | Implemented | Native `Conv1d`, `Conv2d`, and `Conv3d` paths with resolved channel-first shapes and parameters. The interval `Conv1d` matrix accepts the 1-tuple stride, padding and dilation that `nn.Conv1d` stores. |
 | `ConvTranspose` | Implemented, 2-D | `ConvTranspose2d`; channel counts, kernel size, and output padding are retained through the ACT round trip. Other ranks are not covered by this path. The dual domain has no `CONVTRANSPOSE2D` transfer function (cgan2026 dual runs stop with an unknown-kind error). |
 | `Relu`, `LeakyRelu`, `PRelu`, `Sigmoid`, `Tanh` | Implemented | Recognized native activation modules; sigmoid/tanh also have ONNX-function dispatch. Exported graphs must lower to recognized modules/functions. |
 | `Abs`, `Sign`, `Erf`, `Sqrt`, `Sin`, `Cos` | Implemented | Dedicated handlers or the explicit `OnnxFunction` allowlist. Check domain restrictions and numerical behavior for the actual input range. |
@@ -79,7 +79,7 @@ export using them passes the complete conversion and verification pipeline.
 `UNKNOWN` is a normal verifier result, not an unsupported model; it is also not
 a proof. No row claims every instance in a benchmark is solved.
 
-Two evidence scopes must remain distinct:
+Three evidence scopes must remain distinct:
 
 - **Branch checks:** after rebasing PR #139 onto `65952d7`, native category runs
   used CPU/float64, interval/torchlp, `--validate-soundness`, and
@@ -88,6 +88,16 @@ Two evidence scopes must remain distinct:
   engine with PR #139 changes and pre-existing integration fixes. These results
   are useful instance evidence, but do not certify the standalone branch, every
   backend, or the competition shell runner.
+- **Integration checks (2026-11-16):** the workbench's `act-gui-integration`
+  engine (`b0afdc1` with PRs #142 and #143 plus the rank-1 input, token-shaped
+  `DENSE`, `Conv1d` and HybridZ numerical/device fixes recorded here) passed
+  CPU/float64 `--validate-soundness` runs for ViT (interval, HybridZ TF and
+  solver, dual), ACAS Xu, distribution shift, SafeNLP (interval, HybridZ,
+  dual), Collins RUL (dual), monotonic/isomorphic ACAS Xu, nonlinear ACC and
+  the NetFactory interval sweep. Its pipeline fuzz runs passed except the
+  `test` category, whose column-vector `test_small` the rank-1 check then
+  rejected; that model now keeps its unbatched input, and
+  `--fuzz --category test` passes (2026-12-03, CPU).
 
 | Model / benchmark | Status | Evidence and remaining limits |
 | --- | --- | --- |
@@ -130,6 +140,7 @@ Owners: [parser](../act/front_end/vnnlib_loader/vnnlib_parser.py),
 | VNNLIB 2.0 tensor declarations and bracket indexing | Implemented | Declared tensor coordinates are mapped to flat ACT variables with shape checks. |
 | Legacy VNNLIB 1.0 flat declarations | Unsupported | Rejected with `UnsupportedSpecError`; the shell protocol's `v1` argument is not a VNNLIB-version selector. |
 | Box input bounds and linear output comparisons | Implemented | BOX inputs and `UNSAFE_LINEAR` output rows; recognizable classification properties can be promoted to `TOP1_ROBUST`. |
+| Rank-1 network inputs | Implemented, batch-polymorphic models | A rank-1 ONNX input (no batch dimension) gets ACT's leading lane when the converted model maps `x[None]` to `f(x)[None]`. Other models, such as column-vector networks (`W @ x`, e.g. `test_small`), keep the unbatched input; integer-cast input cases keep their `[1, n]` rows. |
 | Conjunction, disjunction, equality, `!=` / `distinct` | Implemented for supported expressions | Assertions are combined into queries; equality expands to two inequalities and disequality to strict alternatives. Unencodable branches raise rather than being silently dropped. |
 | Linear relations between inputs | Implemented, closed constraints | Relations remain `LIN_POLY` rows with an enclosing BOX. Synthesis, fuzz mutation projection, and concrete counterexample checks retain them. |
 | Strict inequalities | Partial | Output rows retain strictness. Input-box/polytope construction uses closed bounds and does not retain an exact open-domain flag; do not claim exact strict-input witness semantics. |

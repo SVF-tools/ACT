@@ -994,24 +994,25 @@ def _build_input_spec(
     """
     lb_vals = [bounds_dict.get(i, (float('-inf'), float('inf')))[0] for i in range(num_inputs)]
     ub_vals = [bounds_dict.get(i, (float('-inf'), float('inf')))[1] for i in range(num_inputs)]
-    lb_tensor = torch.tensor(lb_vals)
-    ub_tensor = torch.tensor(ub_vals)
+    # Tighten on Python floats: per-element tensor access costs a device round trip.
     for xc, _yc, d, _strict in extra_x_ineqs:
         nonzero = [(i, v) for i, v in enumerate(xc) if v != 0]
         if len(nonzero) == 1:
             idx, coef = nonzero[0]
             bound = d / coef
-            if coef > 0 and bound < ub_tensor[idx].item():
-                ub_tensor[idx] = bound
-            elif coef < 0 and bound > lb_tensor[idx].item():
-                lb_tensor[idx] = bound
+            if coef > 0 and bound < ub_vals[idx]:
+                ub_vals[idx] = bound
+            elif coef < 0 and bound > lb_vals[idx]:
+                lb_vals[idx] = bound
     rows = [(xc, d) for xc, _yc, d, _strict in extra_x_ineqs if sum(v != 0 for v in xc) > 1]
     if rows:
         box = _tighten_bounds(
-            {i: (float(lb_tensor[i]), float(ub_tensor[i])) for i in range(num_inputs)}, rows
+            {i: (lb_vals[i], ub_vals[i]) for i in range(num_inputs)}, rows
         )
-        lb_tensor = torch.tensor([box[i][0] for i in range(num_inputs)])
-        ub_tensor = torch.tensor([box[i][1] for i in range(num_inputs)])
+        lb_vals = [box[i][0] for i in range(num_inputs)]
+        ub_vals = [box[i][1] for i in range(num_inputs)]
+    lb_tensor = torch.tensor(lb_vals)
+    ub_tensor = torch.tensor(ub_vals)
     if input_shape is not None:
         lb_tensor = lb_tensor.view(*input_shape)
         ub_tensor = ub_tensor.view(*input_shape)
