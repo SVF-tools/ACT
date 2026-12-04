@@ -905,7 +905,7 @@ class MutationEngine:
             if isinstance(module, (nn.ReLU, nn.Linear, nn.Conv2d)):
                 module.register_forward_hook(make_hook(name))
                 
-    def mutate(self, seeds: 'FuzzingSeed') -> torch.Tensor:
+    def mutate(self, seeds: FuzzingSeed) -> torch.Tensor:
         """
         Apply mutation to seeds.
         
@@ -989,7 +989,7 @@ class MutationEngine:
         
         # Project to InputSpec constraints
         if self.input_spec is not None:
-            mutated = self.input_spec.project(mutated)
+            mutated = self.input_spec.project(mutated, seeds.original_index)
         
         self.total_mutations += B
         return mutated
