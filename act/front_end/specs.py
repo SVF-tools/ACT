@@ -417,17 +417,15 @@ class InputSpec:
         return params
 
     @staticmethod
-    def _gather_rows(value: torch.Tensor, rows: torch.Tensor, batch_size: int, name: str) -> torch.Tensor:
-        """Align a row-indexed spec tensor with candidate batch lanes."""
-        if value.shape[0] == 1:
-            return value.expand(batch_size, *value.shape[1:])
-        value_rows = rows.to(device=value.device)
-        if value_rows.numel() and int(value_rows.max().item()) >= value.shape[0]:
-            raise IndexError(
-                f"InputSpec rows out of range for {name}: "
-                f"max={int(value_rows.max().item())} >= {value.shape[0]} rows"
+    def _get_lanes(value: torch.Tensor, indices: torch.Tensor | None = None) -> torch.Tensor:
+        if indices is None:
+            return value
+        else:
+            assert bool((indices < value.shape[0]).all()), (
+                f"original_index out of range for InputSpec bounds: "
+                f"max={int(indices.max().item())} >= {value.shape[0]} rows"
             )
-        return value.index_select(0, value_rows)
+            return value[indices]
 
     def satisfied(
         self,
@@ -456,8 +454,8 @@ class InputSpec:
                 return (x, torch.full((batch_size,), True), "⚠️ INPUT BOX: Missing lb/ub")
             
             satisfied = input_constraint_satisfied(x, self.kind, {
-                "lb": self._gather_rows(lb_buffer, rows, batch_size, "lb"),
-                "ub": self._gather_rows(ub_buffer, rows, batch_size, "ub"),
+                "lb": self._get_lanes(lb_buffer, rows),
+                "ub": self._get_lanes(ub_buffer, rows),
             })
             n_ok = satisfied.sum().item()
             explanation = f"✅ INPUT BOX: {n_ok}/{batch_size} satisfied"
@@ -472,13 +470,11 @@ class InputSpec:
             ):
                 return (x, torch.full((batch_size,), True), "⚠️ INPUT L∞: Missing center/eps")
             
-            center = self._gather_rows(
-                center_buffer, rows, batch_size, "center"
-            )
+            center = self._get_lanes(center_buffer, rows)
             
-            eps = self._gather_rows(
-                eps_buffer, rows, batch_size, "eps"
-            ).reshape(batch_size, *([1] * (x.dim() - 1)))
+            eps = self._get_lanes(eps_buffer, rows).reshape(
+                batch_size, *([1] * (x.dim() - 1))
+            )
             satisfied = input_constraint_satisfied(
                 x, self.kind, {"lb": center - eps, "ub": center + eps}
             )
@@ -500,9 +496,9 @@ class InputSpec:
                 raise ValueError("LP_EMBEDDING requires normalized input parameters")
 
             geometry = InputGeometry(
-                self._gather_rows(center_buffer, rows, batch_size, "center"),
-                self._gather_rows(eps_buffer, rows, batch_size, "eps"),
-                self._gather_rows(mask_buffer, rows, batch_size, "perturbed_positions"),
+                self._get_lanes(center_buffer, rows),
+                self._get_lanes(eps_buffer, rows),
+                self._get_lanes(mask_buffer, rows),
                 float(norm_buffer.item()),
             )
             satisfied = input_constraint_satisfied(x, self.kind, {}, geometry=geometry)
@@ -518,12 +514,12 @@ class InputSpec:
                 return (x, torch.full((batch_size,), True), "⚠️ INPUT LIN_POLY: Missing A/b")
             
             if A_buffer.dim() == 3:
-                A_buffer = self._gather_rows(A_buffer, rows, batch_size, "A")
-                b_buffer = self._gather_rows(b_buffer, rows, batch_size, "b")
+                A_buffer = self._get_lanes(A_buffer, rows)
+                b_buffer = self._get_lanes(b_buffer, rows)
             params = {"A": A_buffer, "b": b_buffer}
             if isinstance(self.lb, torch.Tensor) and isinstance(self.ub, torch.Tensor):
-                params["lb"] = self._gather_rows(self.lb, rows, batch_size, "lb")
-                params["ub"] = self._gather_rows(self.ub, rows, batch_size, "ub")
+                params["lb"] = self._get_lanes(self.lb, rows)
+                params["ub"] = self._get_lanes(self.ub, rows)
             satisfied = input_constraint_satisfied(x, self.kind, params)
             
             # Unified explanation format (consistent across all batch sizes)
@@ -535,6 +531,117 @@ class InputSpec:
         
         else:
             return (x, torch.full((batch_size,), True), f"⚠️ INPUT: Unknown kind {self.kind}")
+
+    def _project_polytope(self, tensor: torch.Tensor, indices: torch.Tensor | None) -> torch.Tensor:
+            # Alternating half-space/box sweeps that pull LIN_POLY mutations back toward feasibility.
+            POLYTOPE_PROJECTION_SWEEPS = 20
+
+            """Pull points toward ``A·x <= b`` and into the polytope's enclosing box, if any.
+    
+            Alternating projections onto each violated half-space and the box. This
+            is not the Euclidean projection, but every step only moves a point toward
+            feasibility; a point still outside after the sweeps fails the exact
+            InputSpecLayer check and never becomes a counterexample.
+            """
+            assert self.A is not None and self.b is not None
+            B = tensor.shape[0]
+
+            coef = self.A.to(device=tensor.device, dtype=tensor.dtype)
+            rhs = self.b.to(device=tensor.device, dtype=tensor.dtype)
+
+            if coef.dim() == 3:  # per-lane rows [N, m, n]
+                coef, rhs = self._get_lanes(coef, indices), self._get_lanes(rhs, indices)
+
+            box = None
+
+            if self.lb is not None and self.ub is not None:
+                box = tuple(
+                    self._get_lanes(bound.to(tensor), indices).reshape(B, -1)
+                    for bound in (self.lb, self.ub)
+                )
+
+            x = tensor.reshape(B, -1)
+            for _sweep in range(POLYTOPE_PROJECTION_SWEEPS):
+                if box is not None:
+                    x = torch.minimum(torch.maximum(x, box[0]), box[1])
+                for i in range(coef.shape[-2]):
+                    row = coef[..., i, :]
+                    excess = (x * row).sum(-1) - rhs[..., i]
+                    step = excess.clamp_min(0) / (row * row).sum(-1).clamp_min(1e-12)
+                    x = x - step.unsqueeze(-1) * row
+            if box is not None:
+                x = torch.minimum(torch.maximum(x, box[0]), box[1])
+            return x.reshape(tensor.shape)
+
+    def project(self, tensor: torch.Tensor, indices: torch.Tensor | None = None) -> torch.Tensor:
+            """
+            Project mutated tensor back into the feasible region defined by InputSpec constraints.
+            
+            Since fuzzing batch size is aligned with model synthesis (N VNNLib instances),
+            the InputSpec bounds (lb/ub) are already [N, ...] and match the batch dimension directly.
+            
+            **BOX (InKind.BOX)**:
+                Clamps to per-sample lb/ub bounds from InputSpec (already batch-aligned).
+                Uses seeds.original_index tensor to gather correct per-sample bounds.
+            
+            **LINF_BALL (InKind.LINF_BALL)**:
+                Clamps perturbation delta to [-eps, +eps] around each seed's ORIGINAL input,
+                preserving the L∞ distance invariant across mutation chains.
+            
+            **LIN_POLY (InKind.LIN_POLY)**:
+                Pulls points toward A·x <= b and into the polytope's enclosing box
+                (see ``_project_polytope``).
+            
+            Args:
+                tensor: Mutated input tensor [B, ...] to project
+                seeds: FuzzingSeed batch with original_index [B] and original_tensor [B, ...]
+            
+            Returns:
+                Projected tensor [B, ...] satisfying InputSpec constraints
+            """
+            B = tensor.shape[0]
+            
+            if self.kind in (InKind.BOX, InKind.LP_EMBEDDING):
+                if self.kind == InKind.LP_EMBEDDING:
+                    lb, ub = self.materialize_box_seed()
+                    lb = lb.to(tensor.device)
+                    ub = ub.to(tensor.device)
+                else:
+                    assert self.lb is not None and self.ub is not None
+                    lb = self.lb.to(tensor.device)
+                    ub = self.ub.to(tensor.device)
+                
+                return torch.clamp(tensor, self._get_lanes(lb, indices), self._get_lanes(ub, indices))
+            
+            elif self.kind == InKind.LINF_BALL:
+                eps = self.eps
+                assert eps is not None
+                
+                assert indices is not None and len(indices) == B, \
+                    f"LINF_BALL projection requires seeds (got {len(indices) if indices else 0}, expected {B})"
+                
+                # Use original_tensor as center to maintain L∞ distance from original
+                assert self.center is not None
+                center = self.center[indices]
+                eps = torch.as_tensor(eps, device=tensor.device, dtype=tensor.dtype)
+                
+                delta = tensor - center
+                delta = torch.clamp(delta, -eps, eps)
+                projected = center + delta
+    
+                # Reconstructing a point exactly at ±eps can round one ULP outside
+                # the ball. Pull only those coordinates one representable value
+                # toward the center so the exact InputSpecLayer check agrees with
+                # this projection.
+                overshot = (projected - center).abs() > eps
+                return torch.where(
+                    overshot, torch.nextafter(projected, center), projected
+                )
+            
+            elif self.kind == InKind.LIN_POLY:
+                return self._project_polytope(tensor, indices)
+            
+            return tensor
 
 
 def normalize_input_geometry(

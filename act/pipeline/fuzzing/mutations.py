@@ -93,8 +93,6 @@ PERTURB_MODES = ("adaptive_scalar", "adaptive_perdim", "fixed")
 MUTATION_STRATEGIES = ("gradient", "pgd", "activation", "boundary", "random")
 
 SIGN_STE_TIGHT_EPS = 0.1
-# Alternating half-space/box sweeps that pull LIN_POLY mutations back toward feasibility.
-POLYTOPE_PROJECTION_SWEEPS = 20
 SIGN_STE_LOOSE_EPS = 5.0
 
 # A distance in pre-activation units, not a numerical tolerance: it says how
@@ -1007,130 +1005,11 @@ class MutationEngine:
         )
         
         # Project to InputSpec constraints
-        mutated = self._project(mutated, seeds)
+        if self.input_spec is not None:
+            mutated = self.input_spec.project(mutated)
         
         self.total_mutations += B
         return mutated
-    
-    def _project(self, tensor: torch.Tensor, seeds: 'Optional[FuzzingSeed]' = None) -> torch.Tensor:
-        """
-        Project mutated tensor back into the feasible region defined by InputSpec constraints.
-        
-        Since fuzzing batch size is aligned with model synthesis (N VNNLib instances),
-        the InputSpec bounds (lb/ub) are already [N, ...] and match the batch dimension directly.
-        
-        **BOX (InKind.BOX)**:
-            Clamps to per-sample lb/ub bounds from InputSpec (already batch-aligned).
-            Uses seeds.original_index tensor to gather correct per-sample bounds.
-        
-        **LINF_BALL (InKind.LINF_BALL)**:
-            Clamps perturbation delta to [-eps, +eps] around each seed's ORIGINAL input,
-            preserving the L∞ distance invariant across mutation chains.
-        
-        **LIN_POLY (InKind.LIN_POLY)**:
-            Pulls points toward A·x <= b and into the polytope's enclosing box
-            (see ``_project_polytope``).
-        
-        Args:
-            tensor: Mutated input tensor [B, ...] to project
-            seeds: FuzzingSeed batch with original_index [B] and original_tensor [B, ...]
-        
-        Returns:
-            Projected tensor [B, ...] satisfying InputSpec constraints
-        """
-        if self.input_spec is None:
-            return tensor
-        
-        B = tensor.shape[0]
-        
-        if self.input_spec.kind in (InKind.BOX, InKind.LP_EMBEDDING):
-            if self.input_spec.kind == InKind.LP_EMBEDDING:
-                lb, ub = self.input_spec.materialize_box_seed()
-                lb = lb.to(tensor.device)
-                ub = ub.to(tensor.device)
-            else:
-                assert self.input_spec.lb is not None and self.input_spec.ub is not None
-                lb = self.input_spec.lb.to(tensor.device)
-                ub = self.input_spec.ub.to(tensor.device)
-            
-            return torch.clamp(tensor, self._lane_rows(lb, B, seeds), self._lane_rows(ub, B, seeds))
-        
-        elif self.input_spec.kind == InKind.LINF_BALL:
-            eps = self.input_spec.eps
-            assert eps is not None
-            
-            assert seeds is not None and len(seeds) == B, \
-                f"LINF_BALL projection requires seeds (got {len(seeds) if seeds else 0}, expected {B})"
-            
-            # Use original_tensor as center to maintain L∞ distance from original
-            center = seeds.original_tensor.to(tensor.device)
-            eps = torch.as_tensor(eps, device=tensor.device, dtype=tensor.dtype)
-            
-            delta = tensor - center
-            delta = torch.clamp(delta, -eps, eps)
-            projected = center + delta
-
-            # Reconstructing a point exactly at ±eps can round one ULP outside
-            # the ball. Pull only those coordinates one representable value
-            # toward the center so the exact InputSpecLayer check agrees with
-            # this projection.
-            overshot = (projected - center).abs() > eps
-            return torch.where(
-                overshot, torch.nextafter(projected, center), projected
-            )
-        
-        elif self.input_spec.kind == InKind.LIN_POLY:
-            return self._project_polytope(tensor, seeds)
-        
-        return tensor
-
-    @staticmethod
-    def _lane_rows(value: torch.Tensor, B: int, seeds: 'Optional[FuzzingSeed]') -> torch.Tensor:
-        """Rows of a batched InputSpec tensor for B mutated lanes, by each seed's origin."""
-        if value.shape[0] > 1 and seeds is not None:
-            indices = seeds.original_index.to(value.device)
-            assert bool((indices < value.shape[0]).all()), (
-                f"original_index out of range for InputSpec bounds: "
-                f"max={int(indices.max().item())} >= {value.shape[0]} rows"
-            )
-            return value[indices]  # (B, ...) vectorized gather
-        if value.shape[0] == 1 and B > 1:
-            return value.expand(B, *value.shape[1:])
-        return value[:B]
-
-    def _project_polytope(self, tensor: torch.Tensor, seeds: 'Optional[FuzzingSeed]') -> torch.Tensor:
-        """Pull points toward ``A·x <= b`` and into the polytope's enclosing box, if any.
-
-        Alternating projections onto each violated half-space and the box. This
-        is not the Euclidean projection, but every step only moves a point toward
-        feasibility; a point still outside after the sweeps fails the exact
-        InputSpecLayer check and never becomes a counterexample.
-        """
-        spec = self.input_spec
-        assert spec is not None and spec.A is not None and spec.b is not None
-        B = tensor.shape[0]
-        coef = spec.A.to(device=tensor.device, dtype=tensor.dtype)
-        rhs = spec.b.to(device=tensor.device, dtype=tensor.dtype)
-        if coef.dim() == 3:  # per-lane rows [N, m, n]
-            coef, rhs = self._lane_rows(coef, B, seeds), self._lane_rows(rhs, B, seeds)
-        box = None
-        if spec.lb is not None and spec.ub is not None:
-            box = tuple(
-                self._lane_rows(bound.to(tensor), B, seeds).reshape(B, -1)
-                for bound in (spec.lb, spec.ub)
-            )
-        x = tensor.reshape(B, -1)
-        for _sweep in range(POLYTOPE_PROJECTION_SWEEPS):
-            if box is not None:
-                x = torch.minimum(torch.maximum(x, box[0]), box[1])
-            for i in range(coef.shape[-2]):
-                row = coef[..., i, :]
-                excess = (x * row).sum(-1) - rhs[..., i]
-                step = excess.clamp_min(0) / (row * row).sum(-1).clamp_min(1e-12)
-                x = x - step.unsqueeze(-1) * row
-        if box is not None:
-            x = torch.minimum(torch.maximum(x, box[0]), box[1])
-        return x.reshape(tensor.shape)
     
     def get_activation_map(self) -> Dict[str, torch.Tensor]:
         """Get activations from last inference."""
