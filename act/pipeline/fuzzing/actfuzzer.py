@@ -287,7 +287,7 @@ class ACTFuzzer:
             2. Get device from device_manager → get_default_device()
             3. Use wrapped model directly → self.model (no spec layer stripping)
             4. Extract input and output specs directly from self.model
-            5. Determine batch size → from InputSpec bounds shape[0] (model synthesis N)
+            5. Read the batch size from the synthesized input spec
             6. Initialize components → MutationEngine, CoverageTracker, PropertyChecker, SeedCorpus
             7. Setup tracer → ExecutionTracer (if trace_level > 0)
         """
@@ -323,12 +323,7 @@ class ACTFuzzer:
             "on this seed/spec-row alignment"
         )
 
-        # Batch size is determined by model synthesis (number of VNNLib instances).
-        self.batch_size = (
-            self.input_spec.lb.shape[0]
-            if self.input_spec.lb is not None
-            else len(initial_seeds)
-        )
+        self.batch_size = self.input_spec.get_batch_size()
 
         # Initialize components
         self.mutation_engine = MutationEngine(

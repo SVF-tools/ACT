@@ -133,7 +133,7 @@ def run_vnncomp_instance(args) -> None:
         margin deadline so budget_left() == remaining() and this path is
         byte-identical to the original single-model logic."""
         net = convert_model(wrapped)
-        if lane_box(wrapped)[0].shape[0] > 1:
+        if wrapped.input_spec.spec.get_batch_size() > 1:
             # verify_bab_batched takes one root lane; a multi-lane disjunct (e.g. the
             # enumerated cases of integer-cast inputs) gets the one-shot bound and the
             # concrete center check on every lane.
