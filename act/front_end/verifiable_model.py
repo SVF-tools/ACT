@@ -125,14 +125,12 @@ class VerifiableModel(nn.Module):
         input_spec: InputSpecLayer,
         model: nn.Module,
         output_spec: OutputSpecLayer,
-        batch_size: int = 1,
     ):
         super().__init__()
         self.input_layer = input_layer
         self.input_spec = input_spec
         self.model = model
         self.output_spec = output_spec
-        self.batch_size = batch_size
     
     @classmethod
     def set_strict_mode(cls, enabled: bool) -> None:
@@ -144,6 +142,10 @@ class VerifiableModel(nn.Module):
     @classmethod
     def get_strict_mode(cls) -> bool:
         return cls._strict_mode
+
+    @property
+    def batch_size(self) -> int:
+        return self.input_layer.shape[0]
     
     def forward(self, x, rows: Optional[torch.Tensor] = None):
         input_satisfied = True

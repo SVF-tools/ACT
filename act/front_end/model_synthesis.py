@@ -336,7 +336,6 @@ def _build_batched_model(
         input_spec=InputSpecLayer(spec=batched_in),
         model=pytorch_model,
         output_spec=OutputSpecLayer(spec=batched_out),
-        batch_size=len(grouped_specs),
     )
     # Parameterless ONNX-converted models (e.g. some VNN-COMP graphs that inline
     # constants) have an empty .parameters() iterator — fall back to CPU.
