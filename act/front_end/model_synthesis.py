@@ -30,7 +30,8 @@ import dataclasses
 import torch
 import torch.fx as fx
 import torch.nn as nn
-from typing import Dict, Any, List, Literal, Tuple, Optional
+from collections import defaultdict
+from typing import Dict, Any, List, Literal, Tuple
 
 # Import ACT components
 from act.front_end.specs import InputSpec, OutputSpec, InKind, OutKind
@@ -302,10 +303,10 @@ def _merge_specs_to_batch(
 # -----------------------------------------------------------------------------
 
 def _build_batched_model(
-    gkey: Tuple[str, str, "InKind", "OutKind"],
-    grouped_specs: List[Tuple["LabeledInputTensor", "InputSpec", "OutputSpec", str]],
+    gkey: tuple[str, str, InKind, OutKind],
+    grouped_specs: list[tuple[LabeledInputTensor, InputSpec, OutputSpec, str]],
     pytorch_model: nn.Module
-) -> "VerifiableModel":
+) -> VerifiableModel:
     """
     Build a batched VerifiableModel from grouped specs.
     
@@ -335,6 +336,7 @@ def _build_batched_model(
         input_spec=InputSpecLayer(spec=batched_in),
         model=pytorch_model,
         output_spec=OutputSpecLayer(spec=batched_out),
+        batch_size=len(grouped_specs),
     )
     # Parameterless ONNX-converted models (e.g. some VNN-COMP graphs that inline
     # constants) have an empty .parameters() iterator — fall back to CPU.
@@ -351,9 +353,9 @@ def synthesize_models_and_seeds_from_specs(
     spec_results: list[SpecTuple],
     *,
     cd_group: Literal["value", "shape"] = "value",
-) -> Tuple[
-    Dict[Tuple[str, str, str, str], nn.Module],
-    Dict[Tuple[str, str, str, str], List[LabeledInputTensor]],
+) -> tuple[
+    dict[tuple[str, str, str, str], VerifiableModel],
+    dict[tuple[str, str, str, str], list[LabeledInputTensor]],
 ]:
     """
     Synthesize wrapped models with automatic batching.
@@ -369,7 +371,6 @@ def synthesize_models_and_seeds_from_specs(
         A pair containing synthesized models and their spec-row-aligned seeds,
         both keyed by (dataset, model, in_kind, out_kind).
     """
-    from collections import defaultdict
     
     # -------------------------------------------------------------------------
     # Input Validation
@@ -426,11 +427,11 @@ def synthesize_models_and_seeds_from_specs(
     # -------------------------------------------------------------------------
     # Synthesis Loop: Build batched models from grouped specs
     # -------------------------------------------------------------------------
-    synthesis_models: Dict[Tuple[str, str, str, str], nn.Module] = {}
-    synthesis_seeds: Dict[
-        Tuple[str, str, str, str], List[LabeledInputTensor]
+    synthesis_models: dict[tuple[str, str, str, str], VerifiableModel] = {}
+    synthesis_seeds: dict[
+        tuple[str, str, str, str], list[LabeledInputTensor]
     ] = {}
-    disjunct_counter: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
+    disjunct_counter: dict[tuple[str, str, str, str], int] = defaultdict(int)
     for gkey, grouped_specs in groups.items():
         data_src, mid, in_kind, out_kind, _cd_sig = gkey[:5]
         pytorch_model, rep_name = models[mid]
@@ -451,7 +452,7 @@ def synthesize_models_and_seeds_from_specs(
     # -------------------------------------------------------------------------
     # Summary: Print statistics and return results
     # -------------------------------------------------------------------------
-    total_specs = sum(int(vm.input_spec.spec.lb.shape[0]) for vm in synthesis_models.values())
+    total_specs = sum(vm.batch_size for vm in synthesis_models.values())
     
     print(f"\n🎉 Synthesis Complete:")
     print(f"   Total specs: {total_specs}")
@@ -463,7 +464,7 @@ def synthesize_models_from_specs(
     spec_results: list[SpecTuple],
     *,
     cd_group: Literal["value", "shape"] = "value",
-) -> dict[tuple[str, str, str, str], nn.Module]:
+) -> dict[tuple[str, str, str, str], VerifiableModel]:
     """Synthesize wrapped models with automatic batching."""
     synthesis_models, _ = synthesize_models_and_seeds_from_specs(
         spec_results, cd_group=cd_group
@@ -476,9 +477,9 @@ def synthesize_models_from_specs(
 # -----------------------------------------------------------------------------
 def model_synthesis(
     creator: str = 'torchvision',
-    spec_overrides: Optional[Dict[str, Any]] = None,
-    text_verification_overrides: Optional[Dict[str, Any]] = None,
-) -> Dict[Tuple[str, str, str, str], nn.Module]:
+    spec_overrides: dict[str, Any] | None = None,
+    text_verification_overrides: dict[str, Any] | None = None,
+) -> Dict[Tuple[str, str, str, str], VerifiableModel]:
     """
     Main model synthesis function using new spec creators.
     
