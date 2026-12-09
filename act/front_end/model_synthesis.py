@@ -478,7 +478,7 @@ def model_synthesis(
     creator: str = 'torchvision',
     spec_overrides: dict[str, Any] | None = None,
     text_verification_overrides: dict[str, Any] | None = None,
-) -> Dict[Tuple[str, str, str, str], VerifiableModel]:
+) -> dict[tuple[str, str, str, str], VerifiableModel]:
     """
     Main model synthesis function using new spec creators.
     
