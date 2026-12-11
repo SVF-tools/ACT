@@ -289,6 +289,9 @@ class VNNLibSpecCreator(BaseSpecCreator):
                     value = getattr(input_spec, key)
                     if isinstance(value, torch.Tensor) and tuple(value.shape) == declared_shape:
                         setattr(input_spec, key, value.reshape(1, *declared_shape))
+
+            # Add fixed leading dimension of 1 to labeled tensor as well
+            labeled_tensor.tensor.reshape(1, *declared_shape)
         
         # Return in unified format with labeled_tensors as list
         labeled_tensors = [labeled_tensor]
