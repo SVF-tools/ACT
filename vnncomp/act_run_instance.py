@@ -32,7 +32,6 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
 
-from act.front_end.verifiable_model import VerifiableModel
 import torch
 
 from act.util.device_manager import initialize_device
@@ -128,13 +127,13 @@ def run_vnncomp_instance(args) -> None:
         write_vnncomp_result(args.output, "timeout")
         return
 
-    def _verify_wrapped(wrapped: VerifiableModel, deadline):
+    def _verify_wrapped(wrapped, deadline):
         """Auto/escalation BaB flow on ONE disjunct model, capped at ``deadline``
         (wall-clock). When n_models == 1, deadline is set just past the global
         margin deadline so budget_left() == remaining() and this path is
         byte-identical to the original single-model logic."""
         net = convert_model(wrapped)
-        if wrapped.batch_size > 1:
+        if lane_box(wrapped)[0].shape[0] > 1:
             # verify_bab_batched takes one root lane; a multi-lane disjunct (e.g. the
             # enumerated cases of integer-cast inputs) gets the one-shot bound and the
             # concrete center check on every lane.
