@@ -225,7 +225,7 @@ def _merge_specs_to_batch(
     ], dim=0) if any(s.margin is not None for s in out_specs) else None
     
     # Create batched spec objects
-    batched_lt = LabeledInputTensor(tensor=tensor, label=labels, model_input_shape=lts[0].model_input_shape)
+    batched_lt = LabeledInputTensor(tensor=tensor, label=labels)
     if in_kind == InKind.LP_EMBEDDING:
         assert p_norm is not None and perturbed_positions is not None
         batched_in = InputSpec(
