@@ -2331,10 +2331,7 @@ class TorchToACT:
     """
     _WRAPPER_TYPES = ("InputLayer", "InputSpecLayer", "OutputSpecLayer")
 
-    def __init__(self, wrapped: nn.Module, sample_input: torch.Tensor | None = None):
-        if not isinstance(wrapped, nn.Module):
-            raise TypeError("TorchToACT expects an nn.Module.")
-
+    def __init__(self, wrapped: VerifiableModel, sample_input: torch.Tensor | None = None):
         self.m = wrapped
         mods = list(self.m.children())
 
@@ -2398,7 +2395,7 @@ class TorchToACT:
                 self.layers.extend(new_layers)
                 self.prev_out = out_vars
 
-        B = self.input_layer.batch_size
+        B = self.m.batch_size
 
         per_sample = _prod(tuple(self.shape))
 
