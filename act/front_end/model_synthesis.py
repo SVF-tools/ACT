@@ -59,16 +59,6 @@ def infer_layout_from_tensor(x: torch.Tensor) -> str:
     return "FLAT"
 
 
-def _is_fixed_model_input(labeled: LabeledInputTensor, spec: InputSpec) -> bool:
-    """Identify one fixed model tensor carried inside one spec lane."""
-    seed = spec.lb if isinstance(spec.lb, torch.Tensor) else spec.center
-    return (
-        isinstance(seed, torch.Tensor)
-        and labeled.tensor.ndim >= 2 and labeled.tensor.shape[0] != 1
-        and tuple(seed.shape[1:]) == tuple(labeled.tensor.shape)
-    )
-
-
 def _assert_same_center_shape(in_specs: List[InputSpec]) -> None:
     """Require every ball spec to carry a center of the first spec's shape."""
     first_center = in_specs[0].center
@@ -150,13 +140,6 @@ def _merge_specs_to_batch(
     Returns:
         (batched_labeled_tensor, batched_input_spec, batched_output_spec)
     """
-    if len(lts) != 1 and any(
-        _is_fixed_model_input(labeled, spec) for labeled, spec in zip(lts, in_specs)
-    ):
-        raise ValueError(
-            "Fixed-shape model input cannot be merged into independent verifier lanes"
-        )
-
     # Assert all tensors have the same shape (guaranteed by grouping in gkey)
     if len(lts) > 1:
         first_shape = lts[0].tensor.shape
@@ -242,7 +225,7 @@ def _merge_specs_to_batch(
     ], dim=0) if any(s.margin is not None for s in out_specs) else None
     
     # Create batched spec objects
-    batched_lt = LabeledInputTensor(tensor=tensor, label=labels)
+    batched_lt = LabeledInputTensor(tensor=tensor, label=labels, model_input_shape=lts[0].model_input_shape)
     if in_kind == InKind.LP_EMBEDDING:
         assert p_norm is not None and perturbed_positions is not None
         batched_in = InputSpec(
@@ -419,7 +402,7 @@ def synthesize_models_and_seeds_from_specs(
                     )
             gkey = (data_source, mid, in_spec.kind, out_spec.kind, cd_sig)
             # A LIN_POLY lane keeps its own polytope A x <= b, so it is never merged.
-            if _is_fixed_model_input(lt, in_spec) or in_spec.kind == InKind.LIN_POLY:
+            if in_spec.kind == InKind.LIN_POLY:
                 gkey += (result_index, idx)
             groups[gkey].append((lt, in_spec, out_spec, f"{data_source}:{model_name}:s{idx}"))
     

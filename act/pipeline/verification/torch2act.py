@@ -51,6 +51,8 @@ from typing import Any, ClassVar, cast
 import torch
 import torch.nn as nn
 import torch.fx as fx
+
+from act.front_end.verifiable_model import VerifiableModel
 try:
     from onnx2torch.utils.common import OnnxToTorchModule
 except Exception:  # pragma: no cover
@@ -2396,29 +2398,10 @@ class TorchToACT:
                 self.layers.extend(new_layers)
                 self.prev_out = out_vars
 
-        # InputSpec tensors own the independent verifier-lane axis.  The
-        # leading dimension of a fixed ONNX input can instead be model data.
-        reference = next(
-            (
-                layer.params[key]
-                for layer in self.layers if layer.kind == LayerKind.INPUT_SPEC.value
-                for key in ("lb", "center")
-                if isinstance(layer.params.get(key), torch.Tensor)
-            ),
-            None,
-        )
-        B = int(reference.shape[0]) if isinstance(reference, torch.Tensor) else self.shape[0]
-        structural = (
-            isinstance(reference, torch.Tensor)
-            and reference.ndim == len(self.shape) + 1
-            and tuple(reference.shape[1:]) == tuple(self.shape)
-        )
-        per_sample = _prod(tuple(self.shape if structural else self.shape[1:]))
-        if isinstance(reference, torch.Tensor) and reference.numel() != B * per_sample:
-            raise ValueError(
-                f"INPUT_SPEC shape {tuple(reference.shape)} does not match "
-                f"{B} lanes of {per_sample} model coordinates"
-            )
+        B = self.input_layer.batch_size
+
+        per_sample = _prod(tuple(self.shape))
+
         one_lane_vars = self.layers[0].out_vars[:per_sample]
         self.layers[0].out_vars = one_lane_vars
         self.layers[0].params["batch_size"] = B
@@ -2427,7 +2410,7 @@ class TorchToACT:
                 layer.in_vars = one_lane_vars
                 layer.out_vars = one_lane_vars
         self.prev_out = one_lane_vars
-        self._body_shape = tuple(self.shape) if structural else (1, *self.shape[1:])
+        self._body_shape = tuple(self.shape)
         self._build_inner_model()
 
         for mod in self.m.children():
