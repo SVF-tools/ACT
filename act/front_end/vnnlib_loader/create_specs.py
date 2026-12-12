@@ -285,10 +285,16 @@ class VNNLibSpecCreator(BaseSpecCreator):
         declared_shape = tuple(labeled_tensor.tensor.shape)
         if len(declared_shape) >= 2 and declared_shape[0] != 1:
             for input_spec, _output_spec in spec_pairs:
-                for key in ("lb", "ub", "center"):
-                    value = getattr(input_spec, key)
-                    if isinstance(value, torch.Tensor) and tuple(value.shape) == declared_shape:
-                        setattr(input_spec, key, value.reshape(1, *declared_shape))
+                if isinstance(input_spec.lb, torch.Tensor) and tuple(input_spec.lb.shape) == declared_shape:
+                    input_spec.lb = input_spec.lb.unsqueeze(0)
+
+                if isinstance(input_spec.ub, torch.Tensor) and tuple(input_spec.ub.shape) == declared_shape:
+                    input_spec.ub = input_spec.ub.unsqueeze(0)
+
+                if isinstance(input_spec.center, torch.Tensor) and tuple(input_spec.center.shape) == declared_shape:
+                    input_spec.lb = input_spec.center.unsqueeze(0)
+
+            labeled_tensor.tensor = labeled_tensor.tensor.unsqueeze(0)
         
         # Return in unified format with labeled_tensors as list
         labeled_tensors = [labeled_tensor]
