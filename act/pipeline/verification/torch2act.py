@@ -2339,13 +2339,9 @@ class TorchToACT:
         self._validate_wrapper(mods)
 
         # Extract InputLayer
-        input_layers = [x for x in mods if type(x).__name__ == "InputLayer"]
-        if len(input_layers) != 1:
-            raise AssertionError(f"Wrapper must contain exactly one InputLayer; found {len(input_layers)}.")
-        self.input_layer = input_layers[0]
+        self.input_layer = self.m.input_layer
 
-        shape = getattr(self.input_layer, "shape", None)
-        if shape is None:
+        if self.input_layer.shape is None:
             raise AssertionError("InputLayer must expose a 'shape' attribute.")
 
         # Resolve sample_input: prefer the explicit argument, else fall back to a
@@ -2365,7 +2361,7 @@ class TorchToACT:
         # State
         self.layers: list[Layer] = []
         self.prev_out: list[int] = []
-        self.shape: tuple[int, ...] = tuple(int(s) for s in shape)
+        self.shape: tuple[int, ...] = tuple(int(s) for s in self.input_layer.shape)
         self._body_shape: tuple[int, ...] = self.shape
         self._model_preds: dict[int, list[int]] = {}
         self._model_succs: dict[int, list[int]] = {}
@@ -2387,17 +2383,17 @@ class TorchToACT:
         self.layers.extend(new_layers)
         self.prev_out = out_vars
 
-        for mod in self.m.children():
-            if type(mod).__name__ == "InputSpecLayer" and hasattr(mod, 'to_act_layers'):
-                new_layers, out_vars = mod.to_act_layers(
-                    len(self.layers), self.prev_out, self.input_layer.shape[0]
-                )
-                self.layers.extend(new_layers)
-                self.prev_out = out_vars
+        B = self.m.batch_size
+        new_layers, out_vars = self.m.input_spec.to_act_layers(
+            len(self.layers), self.prev_out, B
+        )
+        self.layers.extend(new_layers)
+        self.prev_out = out_vars
 
         B = self.m.batch_size
 
-        per_sample = _prod(tuple(self.shape))
+        # First element is *always* batch size, skip
+        per_sample = _prod(tuple(self.shape[1:]))
 
         one_lane_vars = self.layers[0].out_vars[:per_sample]
         self.layers[0].out_vars = one_lane_vars
@@ -2407,16 +2403,14 @@ class TorchToACT:
                 layer.in_vars = one_lane_vars
                 layer.out_vars = one_lane_vars
         self.prev_out = one_lane_vars
-        self._body_shape = tuple(self.shape)
+        self._body_shape = (1, *self.shape[1:])
         self._build_inner_model()
 
-        for mod in self.m.children():
-            if type(mod).__name__ == "OutputSpecLayer" and hasattr(mod, 'to_act_layers'):
-                new_layers, out_vars = mod.to_act_layers(
-                    len(self.layers), self.prev_out, B
-                )
-                self.layers.extend(new_layers)
-                self.prev_out = out_vars
+        new_layers, out_vars = self.m.output_spec.to_act_layers(
+            len(self.layers), self.prev_out, B
+        )
+        self.layers.extend(new_layers)
+        self.prev_out = out_vars
         
         # Build and validate network
         preds, succs = self._build_layer_graph()
