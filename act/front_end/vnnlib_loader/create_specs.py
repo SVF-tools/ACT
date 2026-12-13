@@ -292,7 +292,7 @@ class VNNLibSpecCreator(BaseSpecCreator):
                 input_spec.ub = input_spec.ub.unsqueeze(0)
 
                 assert isinstance(input_spec.center, torch.Tensor) and tuple(input_spec.center.shape) == declared_shape
-                input_spec.l<b = input_spec.center.unsqueeze(0)
+                input_spec.center = input_spec.center.unsqueeze(0)
 
             labeled_tensor.tensor = labeled_tensor.tensor.unsqueeze(0)
         
