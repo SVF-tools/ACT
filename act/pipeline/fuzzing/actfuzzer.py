@@ -300,7 +300,7 @@ class ACTFuzzer:
             "ACTFuzzer requires VerifiableModel strict mode to be disabled; "
             "violations must be returned to PropertyChecker, not raised by forward()"
         )
-        self.model = wrapped_model.to(self.device)
+        self.model: VerifiableModel = wrapped_model.to(self.device)
 
         self.input_spec = self.model.input_spec.spec
         self.output_spec = self.model.output_spec.spec
@@ -324,11 +324,7 @@ class ACTFuzzer:
         )
 
         # Batch size is determined by model synthesis (number of VNNLib instances).
-        self.batch_size = (
-            self.input_spec.lb.shape[0]
-            if self.input_spec.lb is not None
-            else len(initial_seeds)
-        )
+        self.batch_size = self.model.batch_size
 
         # Initialize components
         self.mutation_engine = MutationEngine(
