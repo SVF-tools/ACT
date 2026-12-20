@@ -69,6 +69,7 @@ class SubproblemBatch:
     parent_margins: Optional[torch.Tensor] = None  # [N]
     # [N] certified lower bound (min slack) from the parent solve; the node-selection
     # signal consumed by TopKBounding. Distinct from parent_margins (FSB's baseline).
+    # None means no bounds. In mixed batches -inf leaves max(solved, inherited) unchanged.
     lower_bound: Optional[torch.Tensor] = None
     node_id: Optional[torch.Tensor] = None  # [N] long; logical identity
     parent_id: Optional[torch.Tensor] = None  # [N] long; parent's node_id (-1 for root)
@@ -182,7 +183,7 @@ class SubproblemBatch:
                 self.parent_margins, other.parent_margins, n_self, n_other
             ),
             lower_bound=_concat_optional_tensor(
-                self.lower_bound, other.lower_bound, n_self, n_other
+                self.lower_bound, other.lower_bound, n_self, n_other, fill=-torch.inf
             ),
             node_id=_concat_optional_tensor(self.node_id, other.node_id),
             parent_id=_concat_optional_tensor(self.parent_id, other.parent_id),
@@ -345,19 +346,21 @@ def _concat_optional_tensor(
     y: Optional[torch.Tensor],
     n_x: int = 0,
     n_y: int = 0,
+    *,
+    fill: float = 0.0,
 ) -> Optional[torch.Tensor]:
-    """Stack optional rows, filling absent scores but refusing absent identities."""
+    """Pad missing scores with the field's identity, never pad node IDs."""
     if x is None and y is None:
         return None
     if x is None:
         if not n_x:
             raise ValueError("cannot concatenate known and missing node identity")
         assert y is not None
-        x = y.new_zeros((n_x, *y.shape[1:]))
+        x = y.new_full((n_x, *y.shape[1:]), fill)
     if y is None:
         if not n_y:
             raise ValueError("cannot concatenate known and missing node identity")
-        y = x.new_zeros((n_y, *x.shape[1:]))
+        y = x.new_full((n_y, *x.shape[1:]), fill)
     return torch.cat([x, y.to(device=x.device, dtype=x.dtype)], dim=0)
 
 

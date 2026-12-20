@@ -189,7 +189,7 @@ class BoundingStrategy(ABC):
         row_bytes = sum(t.numel() * t.element_size() for t in incoming) // len(batch)
         if resident:
             row_bytes += sum(t.numel() * t.element_size() for t in resident) // len(self)
-        # Priority pools fill two absent scalar scores, and clone/select uses indices.
+        # Allow for padding two missing scalar scores and for selection indices.
         row_bytes += 2 * batch.lb.element_size() + 8
         return converted + 2 * (len(self) + len(batch)) * row_bytes
 
@@ -397,22 +397,13 @@ class TopKBounding(BoundingStrategy):
         if not batch.batch_size:
             return
         size_before = len(self)
-        n_new = batch.batch_size
-        device, dtype = batch.lb.device, batch.lb.dtype
-        incoming = replace(
-            batch,
-            lower_bound=(batch.lower_bound if batch.lower_bound is not None
-                         else torch.zeros(n_new, dtype=dtype, device=device)),
-            parent_margins=(batch.parent_margins if batch.parent_margins is not None
-                            else torch.zeros(n_new, dtype=dtype, device=device)),
-        )
         resident = self._resident_batch()
         staged = (
-            incoming.select(torch.arange(n_new, device=device))
-            if resident is None else resident.concat(incoming)
+            batch.select(torch.arange(len(batch), device=batch.lb.device))
+            if resident is None else resident.concat(batch)
         )
         self._assign(staged)
-        self._assert_push_transition(size_before, n_new)
+        self._assert_push_transition(size_before, len(batch))
 
     def pop(self, batch_size: int = 1) -> SubproblemBatch:
         """Pop a capped wave using this pool's ordered-index selection."""
@@ -544,14 +535,20 @@ class TopKBounding(BoundingStrategy):
         self._assign(staged)
 
     def _priority_scores(self, *, next_wave: bool = False) -> torch.Tensor:
-        depths_t, lb = self._depths, self._lower_bound
-        assert depths_t is not None and lb is not None
+        assert self._depths is not None and self._lb is not None
+        # Zero is a fallback for ranking only. Storing it on a node would
+        # clamp negative solver bounds to zero during parent-bound inheritance.
+        lower = self._lower_bound
+        ranking_bounds = (
+            self._lb.new_zeros(len(self)) if lower is None
+            else torch.nan_to_num(lower, nan=0.0, neginf=0.0, posinf=0.0)
+        )
         # Score at the same annealing step as before, but publish the tick only
         # after every gather succeeds. OOM must not consume a schedule step.
         order = copy(self.order) if next_wave else self.order
         if next_wave:
             _advance_order_schedule(order)
-        return order(depths_t, lb)
+        return order(self._depths, ranking_bounds)
 
     def _build(self, idx: torch.Tensor) -> SubproblemBatch:
         batch = self._resident_batch()

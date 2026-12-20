@@ -1101,6 +1101,10 @@ def verify_bab_batched(
                 solution = setup_and_solve_batch(
                     net, batched_bounds, solver, timelimit=None,
                 )
+                # LP violation describes this iterate only. Report it to MCTS
+                # and the GUI without passing it to children as a certified bound.
+                node_lower_bound = None
+                observer_values = -solution.max_viol.detach()
             elif solver_tier in ("dual", "dual_alpha", "dual_alpha_eta"):
                 has_root = bool((batch.depths == 0).any().item())
                 optimize = solver_tier != "dual"
@@ -1144,6 +1148,14 @@ def verify_bab_batched(
                         ))
                     break
                 solution = dual_solve_result.lane_solution()
+                node_lower_bound = dual_solve_result.lane_lower_bounds().detach()
+                if batch.lower_bound is not None:
+                    # The parent bound remains valid on every child, even if
+                    # re-optimizing a child gives a weaker bound.
+                    node_lower_bound = torch.maximum(
+                        node_lower_bound, batch.lower_bound.to(node_lower_bound.device)
+                    )
+                observer_values = node_lower_bound
                 bounds_dict_for_branching = dual_solve_result.intermediate_bounds()
                 nu_per_layer_for_branching = dual_solve_result.neuron_sensitivities()
                 witness_input_for_branching = dual_solve_result.lane_witness_inputs()
@@ -1157,15 +1169,6 @@ def verify_bab_batched(
 
             n_unsat = sum(1 for s in solution.statuses if s == SolveStatus.UNSAT)
             branched_lanes = 0
-            node_lower_bound = (-solution.max_viol).detach()
-            if batch.lower_bound is not None:
-                # Bound inheritance: a child region is a subset of its parent, so
-                # the parent's certified lower bound stays valid; clamping removes
-                # per-subproblem optimization regressions (observed: re-optimized
-                # children reporting bounds below their parent's).
-                node_lower_bound = torch.maximum(
-                    node_lower_bound, batch.lower_bound.to(node_lower_bound.device)
-                )
 
             sat_lane_idx = [
                 i for i, s in enumerate(solution.statuses) if s == SolveStatus.SAT
@@ -1238,9 +1241,10 @@ def verify_bab_batched(
 
             if int(unresolved_idx.numel()) > 0:
                 unresolved = batch.select(unresolved_idx)
-                unresolved.lower_bound = node_lower_bound.index_select(
-                    0, unresolved_idx.to(node_lower_bound.device)
-                )
+                if node_lower_bound is not None:
+                    unresolved.lower_bound = node_lower_bound.index_select(
+                        0, unresolved_idx.to(node_lower_bound.device)
+                    )
                 if climb is not None:
                     if planner.active:
                         memory_checkpoint = planner.offloaded, planner.evicted_nodes
@@ -1614,7 +1618,7 @@ def verify_bab_batched(
                     for b in (bounds_dict_for_branching or {}).values()
                 ) // k_actual)
                 pool.observe(
-                    batch.node_id, node_lower_bound, solution.statuses,
+                    batch.node_id, observer_values, solution.statuses,
                     batch.depths, n_unstable,
                 )
 
@@ -1625,7 +1629,7 @@ def verify_bab_batched(
 
             if progress_emitter is not None:
                 progress_emitter.finish_wave(
-                    iteration, batch, solution, node_lower_bound,
+                    iteration, batch, solution, observer_values,
                     dual_solve_result.reference_bounds if dual_solve_result is not None else None,
                     solver_tier, len(pool), pool.node_ids(),
                 )
@@ -1679,7 +1683,7 @@ def verify_bab_batched(
                 extra_children = sources = terminal_result = None
                 bd_branch = nu_branch = witness_preact_branch = terminal_bounds = terminal_nu = None
                 multi = witness_branch = x_full = x_input_flat = x_input_shaped = None
-                k_lb = k_ub = node_lower_bound = None
+                k_lb = k_ub = node_lower_bound = observer_values = None
                 frontier_checkpoint = climb_checkpoint = None
                 checkpoint_tensors = ()
 
@@ -1698,7 +1702,7 @@ def verify_bab_batched(
             extra_children = sources = terminal_result = None
             bd_branch = nu_branch = witness_preact_branch = terminal_bounds = terminal_nu = None
             multi = witness_branch = x_full = x_input_flat = x_input_shaped = None
-            k_lb = k_ub = node_lower_bound = None
+            k_lb = k_ub = node_lower_bound = observer_values = None
             presolve = None
             if not _recover_wave():
                 break
@@ -1831,7 +1835,8 @@ if __name__ == "__main__":
     from unittest.mock import patch
 
     from act.back_end.net_factory import LAYER_TESTING_SPECS, NetFactory
-    from act.config.config import BackendConfig
+    from act.config.config import BackendConfig, TorchLPConfig
+    from act.back_end.solver.solver_torchlp import TorchLPSolver
     from act.util.device_manager import get_default_dtype, initialize_device
 
     initialize_device("cpu", "float64")
@@ -1859,6 +1864,23 @@ if __name__ == "__main__":
             incremental_eta={2: upper.new_zeros((2, 3, 2))},
             split_signs={2: upper.new_ones((2, 3, 2))},
         )
+        # A missing bound must not outrank a negative bound in greedy search
+        # or become an inherited zero when batches with different histories meet.
+        unknown = replace(transport.select(torch.tensor([1])), lower_bound=None, parent_margins=None)
+        known = transport.select(torch.tensor([0]))
+        for first, second in ((unknown, known), (known, unknown)):
+            ranked = TopKBounding(GreedyOrder())
+            ranked.push(first)
+            if first is unknown:
+                pending = ranked.checkpoint()
+                assert pending is not None and pending.lower_bound is pending.parent_margins is None
+            ranked.push(second)
+            selected = ranked.pop()
+            assert selected.node_id.item() == 1
+            assert torch.equal(selected.parent_margins, known.parent_margins)
+            remaining = ranked.pop()
+            assert torch.isneginf(remaining.lower_bound).all()
+            assert remaining.parent_margins.item() == 0  # FSB subtracts a zero baseline.
         pool_factories = (
             RandomBounding, lambda: TopKBounding(SAOrder()),
             lambda: DiverseTopKBounding(SAOrder()), lambda: MCTSBounding(SAOrder()),
@@ -2059,7 +2081,7 @@ if __name__ == "__main__":
         cold_session._insert_cores(torch.tensor([[1, 2]]))
         cold_session.before_pop(cold_pool)
         assert cold_session.metrics.merged_pairs == 1
-        # The merged row keeps a finite rank, so select it rather than rely on order.
+        # Identify the merged row by its phases, independent of pool order.
         cold_rows = cold_pool.pop(len(cold_pool))
         merged_row = cold_rows.split_signs[cold_lid][:, 0, 0] == 0
         cold_active = cold_rows.select(torch.where(merged_row)[0])
@@ -2451,6 +2473,35 @@ if __name__ == "__main__":
         assert verdict.status == VerifyStatus.UNKNOWN
         assert len(trace) > 1
         assert any(wave["K"] > 1 for wave in trace if isinstance(wave["K"], int))
+
+        # Inspect the first split of the real two-spec network. The verdict
+        # alone cannot detect a negative root bound lost during push/pop.
+        inherited: list[torch.Tensor | None] = []
+
+        def record_bound(rows: SubproblemBatch) -> None:
+            inherited.append(rows.lower_bound)
+
+        greedy = TopKBounding(GreedyOrder(), select_probe=record_bound)
+        with patch(f"{__name__}._build_bounding", return_value=greedy):
+            verify_bab_batched(
+                net, DualSolver,
+                BaBConfig(solver_tier="dual_alpha_eta", branching_method="babsr",
+                          bounding="greedy", max_nodes=3, max_depth=2),
+                max_batch_size=1, dual_config=DualConfig(n_iters=1, per_class_alpha=False),
+            )
+        assert len(inherited) >= 2 and inherited[0] is None
+        assert inherited[1] is not None and torch.isfinite(inherited[1]).all() and inherited[1].item() < 0
+
+        # LP violations describe the current iterate only, including at the root.
+        inherited.clear()
+        greedy = TopKBounding(GreedyOrder(), select_probe=record_bound)
+        with patch(f"{__name__}._build_bounding", return_value=greedy):
+            verify_bab_batched(
+                cold_net, lambda: TorchLPSolver(TorchLPConfig(max_iter=10)),
+                BaBConfig(solver_tier="lp", bounding="greedy", max_nodes=3, max_depth=2),
+                max_batch_size=1,
+            )
+        assert len(inherited) >= 2 and all(bound is None for bound in inherited)
 
         # A real candidate-less M=2 network remains UNKNOWN with the legacy
         # gate and drains through checked LP proofs when the gate is enabled.
