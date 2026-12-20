@@ -2473,7 +2473,7 @@ if __name__ == "__main__":
         revived = paper_pool.pop()
         assert revived.warm_state_present is not None and not bool(revived.warm_state_present.any())
         assert revived.incremental_alpha is revived.incremental_eta is None
-        assert revived.lower_bound is not None and bool(torch.isfinite(revived.lower_bound).all())
+        assert revived.lower_bound is None and revived.parent_margins is None
         assert revived.depths.item() == 1, "each merge removes one level"
         assert torch.equal(revived.lb, lower) and torch.equal(revived.ub, upper)
         # A cross-ancestor union keeps only the decisions both sides made.
@@ -2484,6 +2484,7 @@ if __name__ == "__main__":
             pair = merge_fixture()
             pending = frontier_rows(
                 [left, right], parent_id=torch.tensor(parents), depths=torch.tensor([3, 5]),
+                lower_bound=upper.new_tensor([-.25, -.75]), parent_margins=upper.new_tensor([.5, .25]),
                 decision_literals=torch.tensor([left, right]),
             )
             pair_pool = pool_of(pending)
@@ -2499,6 +2500,8 @@ if __name__ == "__main__":
             assert merged_row.node_id is not None and merged_row.parent_id is not None
             assert merged_row.node_id.item() == node and merged_row.parent_id.item() == parent
             assert merged_row.depths.item() == 2
+            assert merged_row.lower_bound is not None and merged_row.lower_bound.item() == -.75
+            assert merged_row.parent_margins is not None and merged_row.parent_margins.item() == .25
             assert merged_row.decision_literals is not None
             assert merged_row.decision_literals.tolist() == decided
             assert merged_row.split_signs is not None
